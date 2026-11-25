@@ -20,12 +20,17 @@ import {
   PALETTE_SIZE,
   SHOES,
   SKIN_IDS,
+  SURVEY_CATEGORIES,
+  SURVEY_CATEGORY_LABELS,
   TOPS,
+  type SpiceLevel,
+  type SurveyCategory,
   drawCommandSchema,
   gridPixels,
   runDrawCommands,
 } from '@fp/shared';
 import { loadPrompt, renderPrompt } from './prompts.ts';
+import { QUESTION_BANK, bankQuestions, fillName, madeUpAnswer } from '../survey/questionBank.ts';
 import { TEST_COLORS, TEST_SHAPES, figureImage, shapeImage, type TestColor, type TestShape } from './testImages.ts';
 import type { AIImage, AITask } from './types.ts';
 
@@ -195,4 +200,125 @@ export function dressFighterTask(sheet: CharacterSheet, opts: { cache?: boolean 
     fake: () => FAKE_DRESS,
     cache: opts.cache,
   });
+}
+
+// ------------------------------------------------------------------------------ write-questions (stage 7)
+
+/** How each spice level is described to the AI. */
+export const SPICE_PROMPTS: Record<SpiceLevel, string> = {
+  family:
+    'Family-friendly. Playful teasing anyone could hear: habits, fails, food, games. No alcohol, drugs, sex or swearing.',
+  pub:
+    'Pub level. Nights out, drunk stories, crushes and mild swearing are in; cheeky innuendo is fine. Nothing sexually explicit.',
+  nolimits:
+    'No limits. These are close friends who want savage, crude, dark, embarrassing questions: drunk disasters, hookups, the stories they would never tell their parents. Swearing and explicit topics are fine. The only things never allowed are slurs and real threats.',
+};
+
+const YES_NO = /^(is|are|am|do|does|did|has|have|had|can|could|will|would|should|was|were|isn't|aren't|don't|doesn't|didn't)\b/i;
+
+/** The question bank's first question per category, as the "kind of question" example. */
+const categoryGuide = () =>
+  SURVEY_CATEGORIES.map((c) => `- ${c} (${SURVEY_CATEGORY_LABELS[c]}): e.g. "${fillName(QUESTION_BANK[c][0]!.text, 'Alex')}"`).join('\n');
+
+export interface WriteQuestionsInput {
+  name: string;
+  /** "a person in a red hoodie; Here for the snacks", or "" when unknown. */
+  about: string;
+  spice: SpiceLevel;
+  categories: SurveyCategory[];
+}
+
+export const writeQuestionsSchema = (categories: SurveyCategory[]) =>
+  z
+    .object({
+      questions: z
+        .array(
+          z.object({
+            category: z.enum(SURVEY_CATEGORIES),
+            text: z.string().trim().min(12).max(160),
+          }),
+        )
+        .length(categories.length),
+    })
+    .superRefine((v, ctx) => {
+      v.questions.forEach((q, i) => {
+        if (q.category !== categories[i]) {
+          ctx.addIssue({ code: 'custom', path: ['questions', i, 'category'], message: `question ${i + 1} must be in category "${categories[i]}"` });
+        }
+        if (YES_NO.test(q.text)) {
+          ctx.addIssue({ code: 'custom', path: ['questions', i, 'text'], message: `"${q.text}" is a yes/no question: ask for a story, habit or detail instead` });
+        }
+      });
+      if (new Set(v.questions.map((q) => q.text.toLowerCase())).size !== v.questions.length) {
+        ctx.addIssue({ code: 'custom', path: ['questions'], message: 'the questions must all be different' });
+      }
+    });
+export type WriteQuestionsAnswer = { questions: { category: SurveyCategory; text: string }[] };
+
+/** Fresh survey questions about one friend: one per given category, at the host's spice level. */
+export function writeQuestionsTask(input: WriteQuestionsInput): AITask<WriteQuestionsAnswer> {
+  const name = input.name.slice(0, 24) || 'your friend';
+  return fromPrompt(
+    'write-questions',
+    {
+      name,
+      about: input.about.slice(0, 200) || 'unknown (random fighter)',
+      spice: SPICE_PROMPTS[input.spice],
+      categories: input.categories.map((c, i) => `${i + 1}. ${c} (${SURVEY_CATEGORY_LABELS[c]})`).join('\n'),
+      guide: categoryGuide(),
+    },
+    {
+      schema: writeQuestionsSchema(input.categories) as z.ZodType<WriteQuestionsAnswer>,
+      // Offline/fake: the backup bank's questions.
+      fake: () => ({ questions: bankQuestions(name, input.categories, input.spice, Math.random) }),
+      // Fresh questions every game: never answer from the cache.
+      cache: false,
+      maxAttempts: 2,
+      timeoutMs: 90_000,
+    },
+  );
+}
+
+// ------------------------------------------------------------------------------ invent-answer (stage 7)
+
+export interface InventAnswersInput {
+  name: string;
+  about: string;
+  spice: SpiceLevel;
+  questions: { index: number; category: SurveyCategory; text: string }[];
+}
+
+export const inventAnswersSchema = (indexes: number[]) =>
+  z
+    .object({
+      answers: z.array(z.object({ index: z.number().int(), answer: z.string().trim().min(8).max(220) })).length(indexes.length),
+    })
+    .superRefine((v, ctx) => {
+      const got = v.answers.map((a) => a.index).sort((a, b) => a - b);
+      const want = [...indexes].sort((a, b) => a - b);
+      if (got.join() !== want.join()) {
+        ctx.addIssue({ code: 'custom', path: ['answers'], message: `give exactly one answer for each index: ${want.join(', ')}` });
+      }
+    });
+export type InventAnswers = { answers: { index: number; answer: string }[] };
+
+/** "Make something up": invented answers for one friend's blank questions, in one call. */
+export function inventAnswersTask(input: InventAnswersInput): AITask<InventAnswers> {
+  const name = input.name.slice(0, 24) || 'your friend';
+  return fromPrompt(
+    'invent-answer',
+    {
+      name,
+      about: input.about.slice(0, 200) || 'unknown (random fighter)',
+      spice: SPICE_PROMPTS[input.spice],
+      questions: input.questions.map((q) => `- index ${q.index} (${SURVEY_CATEGORY_LABELS[q.category]}): ${q.text}`).join('\n'),
+    },
+    {
+      schema: inventAnswersSchema(input.questions.map((q) => q.index)) as z.ZodType<InventAnswers>,
+      fake: () => ({ answers: input.questions.map((q) => ({ index: q.index, answer: madeUpAnswer(q.category, Math.random) })) }),
+      cache: false,
+      maxAttempts: 2,
+      timeoutMs: 90_000,
+    },
+  );
 }

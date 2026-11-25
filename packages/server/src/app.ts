@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import {
   type ClientToServerEvents,
+  type HostSettingsInput,
   PLAYER_COLORS,
   fightInputSchema,
   reactionSchema,
@@ -21,6 +22,7 @@ import { Server, type Socket } from 'socket.io';
 import { AIService } from './ai/AIService.ts';
 import { registerAIRoutes } from './ai/routes.ts';
 import { createFighterMaker } from './fighters/FighterMaker.ts';
+import { createSurveyAI } from './survey/SurveyWriter.ts';
 import { DEFAULT_TIMINGS, GameError, type Room, type Timings } from './rooms/Room.ts';
 import { RoomManager } from './rooms/RoomManager.ts';
 import { Storage } from './storage.ts';
@@ -109,6 +111,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     roomIdleMs: options.roomIdleMs ?? 30 * 60_000,
     onChange: markDirty,
     makeFighter: createFighterMaker(ai, (m) => console.log(`[party] ${m}`)),
+    survey: createSurveyAI(ai, (m) => console.log(`[party] ${m}`)),
     log: (m) => console.log(`[party] ${m}`),
     onHit: (room, { victimId, hit }) => {
       const sid = room.players.get(victimId)?.socketId;
@@ -276,6 +279,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     socket.on('host:start', handle(() => void requireHost(socket).start()));
     socket.on('host:skip', handle(() => void requireHost(socket).skip()));
     socket.on('host:restart', handle(() => void requireHost(socket).restart()));
+    socket.on('host:settings', handle((input: unknown) => void requireHost(socket).setSettings(input as HostSettingsInput)));
     socket.on(
       'host:kick',
       handle((input: unknown) => {

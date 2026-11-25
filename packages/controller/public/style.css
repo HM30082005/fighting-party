@@ -163,3 +163,6 @@ body.fighting #app { max-width: none; padding: 0; }
 .warn { background: rgba(192, 40, 58, 0.18); border: 2px solid #c0283a; padding: 8px 10px; margin: 8px 0; }
 .spinner.big { width: 56px; height: 56px; margin: 8px auto 12px; }
 #fighter { width: 192px; height: 264px; }
+
+/* Round 2: the question's category above it */
+.chip.cat { font-size: 12px; margin: 2px 0 6px; color: var(--muted); }

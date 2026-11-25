@@ -4,15 +4,6 @@ import * as haptics from './haptics.js';
 import { paintLook } from '/theme/fighter.js';
 
 const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'];
-const MAKE_SOMETHING_UP = [
-  'They once tried to microwave a whole watermelon.',
-  'Says "trust me" right before every bad idea.',
-  'A rubber chicken, swung with terrifying skill.',
-  'Fell asleep at their own birthday party.',
-  'Would buy a castle and then lose the keys.',
-  'Thinks they can talk their way out of a parking ticket. They cannot.',
-  'Their search history is 90% "is it normal to".',
-];
 const ROUND_LABEL = { lobby: 'Lobby', create: 'Round 1 · Create', survey: 'Round 2 · Roast survey', draft: 'Round 3 · Blind draft', tournament: 'Round 4 · Tournament', results: 'Results' };
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -167,7 +158,8 @@ function screenKey() {
   if (!pub || !me || me.phase !== pub.phase) return 'loading';
   switch (pub.phase) {
     case 'survey': {
-      const idx = me.survey?.answers.findIndex((a) => a === null) ?? -1;
+      if (!me.survey || me.survey.status === 'writing') return 'survey-writing';
+      const idx = me.survey.answers.findIndex((a) => a === null);
       return idx === -1 ? 'survey-done' : `survey-${idx}`;
     }
     case 'draft':
@@ -193,6 +185,7 @@ const SCREENS = {
   create: createScreen,
   'create-done': createDoneScreen,
   'create-working': createWorkingScreen,
+  'survey-writing': () => portrait(`<div class="panel center"><div class="big-emoji">🤔</div><h2>Thinking up questions…</h2><p class="muted">The AI is writing questions about ${me.survey ? `<b style="color:${esc(colorOf(me.survey.targetId))}">${esc(me.survey.targetName)}</b>` : 'your friend'}. Start remembering their worst stories.</p></div>`),
   'survey-done': () => portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>All done!</h2><p class="muted">Waiting for everyone else to finish roasting.</p></div>`),
   draft: draftScreen,
   'draft-locked': draftLockedScreen,
@@ -495,9 +488,10 @@ function surveyScreen() {
   portrait(`
     <div class="panel">
       <p class="muted">You're writing about <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b> · question ${idx + 1} of ${sv.questions.length}</p>
+      ${sv.categories?.[idx] ? `<span class="chip cat">${esc(sv.categories[idx])}</span>` : ''}
       <h2>${esc(sv.questions[idx])}</h2>
       <textarea id="answer" rows="4" maxlength="280" placeholder="Tell us the story…"></textarea>
-      <div class="spread small muted"><span>Be funny, not cruel.</span><span id="chars">0/280</span></div>
+      <div class="spread small muted"><span>Real stories work best. Only you and the AI see who wrote it.</span><span id="chars">0/280</span></div>
       <div style="height:10px"></div>
       <div class="row" style="flex-wrap:nowrap">
         <button class="secondary" id="madeUp" style="flex:1">🎲 Make something up</button>
@@ -505,14 +499,17 @@ function surveyScreen() {
       </div>
     </div>`);
   const box = $('#answer');
-  const draftKey = `fp-draft-${pub.code}-${idx}`;
+  const draftKey = `fp-draft-${pub.code}-${sv.targetId}-${idx}`;
   box.value = sessionStorage.getItem(draftKey) || ''; // survives a reload or lock mid-typing
   const count = () => ($('#chars').textContent = `${box.value.length}/280`);
   box.oninput = () => { sessionStorage.setItem(draftKey, box.value); count(); };
   count();
-  $('#madeUp').onclick = () => {
-    box.value = MAKE_SOMETHING_UP[Math.floor(Math.random() * MAKE_SOMETHING_UP.length)];
-    box.oninput();
+  // No idea? The AI invents an answer in the spirit of the question (a backup line if the AI is off).
+  $('#madeUp').onclick = async () => {
+    $('#madeUp').disabled = $('#send').disabled = true;
+    const ok = await submit('survey', { questionIndex: idx, answer: '', madeUp: true });
+    if (ok) sessionStorage.removeItem(draftKey);
+    else $('#madeUp').disabled = $('#send').disabled = false;
   };
   $('#send').onclick = async () => {
     if (!box.value.trim()) return ($('#err').textContent = 'Write something, or tap "Make something up".');

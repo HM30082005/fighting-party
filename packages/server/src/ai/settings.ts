@@ -14,6 +14,8 @@ const cli = z.object({ command: z.string().max(500), model: z.string().max(100) 
 const api = z.object({ apiKey: z.string().max(400), model: z.string().max(100) });
 
 export const aiSettingsSchema = z.object({
+  /** Off = games use no AI at all: random fighters, backup questions and answers. Tests on /settings still work. */
+  enabled: z.boolean(),
   primary: providerId,
   /** Tried in order when the primary fails (not installed, logged out, usage limit, bad answers). */
   fallbacks: z.array(providerId).max(4),
@@ -31,6 +33,7 @@ export const aiSettingsSchema = z.object({
 export type AISettings = z.infer<typeof aiSettingsSchema>;
 
 export const DEFAULT_AI_SETTINGS: AISettings = {
+  enabled: true,
   primary: 'claude-cli',
   fallbacks: ['codex-cli'],
   concurrency: 3,
@@ -44,6 +47,7 @@ export const DEFAULT_AI_SETTINGS: AISettings = {
 
 /** What the settings page may send: everything optional; an API key of "" keeps the saved one unless clearKey is set. */
 export const aiSettingsPatchSchema = z.object({
+  enabled: z.boolean().optional(),
   primary: providerId.optional(),
   fallbacks: z.array(providerId).max(4).optional(),
   concurrency: z.number().int().min(1).max(4).optional(),
@@ -89,6 +93,7 @@ export class AISettingsStore {
     if (patch.concurrency) v.concurrency = patch.concurrency;
     if (patch.timeoutSec) v.timeoutSec = patch.timeoutSec;
     if (patch.startupCheck !== undefined) v.startupCheck = patch.startupCheck;
+    if (patch.enabled !== undefined) v.enabled = patch.enabled;
     if (patch.claudeCli) Object.assign(v.claudeCli, strip(patch.claudeCli));
     if (patch.codexCli) Object.assign(v.codexCli, strip(patch.codexCli));
     for (const k of ['anthropicApi', 'openaiApi'] as const) {

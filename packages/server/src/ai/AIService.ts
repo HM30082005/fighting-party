@@ -88,7 +88,11 @@ export class AIService {
     const attempts: AttemptLog[] = [];
     const release = await this.acquire();
     try {
-      for (const id of task.providers ?? this.settings.chain()) {
+      // Switched off on /settings: games get their fallbacks straight away. Explicit tests
+      // (task.providers: the settings page's Test button, the golden runner) still run.
+      const chain = task.providers ?? (this.settings.get().enabled ? this.settings.chain() : []);
+      if (!chain.length) attempts.push({ provider: this.settings.get().primary, ok: false, ms: 0, error: 'the AI is switched off in settings' });
+      for (const id of chain) {
         const value = await this.tryProvider(id, task, attempts);
         if (value !== undefined) {
           if (useCache) this.writeCache(key, task.name, id, value);

@@ -107,7 +107,10 @@ describe('round flow with timeouts', () => {
     expect(onEnd).toHaveBeenCalledOnce();
     const standings = room.standings();
     expect(standings.reduce((s, x) => s + x.wins, 0)).toBe(3);
-    expect(room.hostState().surveyAnswers.every((a) => a.answer === '(ran out of time)')).toBe(true);
+    // Nobody answered: every question got a made-up answer from the backup list (no AI here).
+    const stories = room.hostState().surveyAnswers;
+    expect(stories).toHaveLength(3 * 4);
+    expect(stories.every((a) => a.invented && a.answer.length > 5)).toBe(true);
     room.restart();
     expect(room.phase).toBe('lobby');
     expect(room.players.size).toBe(3);

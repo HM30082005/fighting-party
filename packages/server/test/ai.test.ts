@@ -151,7 +151,7 @@ describe('AIService', () => {
 describe('prompt files', () => {
   it('are all locked and unchanged', () => {
     expect(checkLock()).toEqual({ changed: [], unlocked: [] });
-    expect(listPrompts().map((p) => p.name).sort()).toEqual(['check-ai', 'describe-photo', 'dress-fighter', 'vision-check']);
+    expect(listPrompts().map((p) => p.name).sort()).toEqual(['check-ai', 'describe-photo', 'dress-fighter', 'invent-answer', 'vision-check', 'write-questions']);
   });
 
   it('need every slot filled', () => {

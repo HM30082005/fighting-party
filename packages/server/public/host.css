@@ -201,3 +201,10 @@ body { font-family: var(--px-body); font-size: 30px; line-height: 1.15; }
   width: 260px; text-align: center; font: 56px var(--px-title); letter-spacing: 0.15em; text-transform: uppercase; padding: 14px 0;
   background: #fff6e0; color: var(--night); border: 0; box-shadow: 0 0 0 5px var(--night);
 }
+
+/* Stage 7: roast level picker in the lobby, and the level on the survey screen */
+.code-row { display: flex; align-items: flex-end; gap: 40px; }
+.spice { display: flex; flex-direction: column; gap: 8px; min-width: 300px; }
+.spice .px-btn { font-size: 16px; padding: 8px 12px; text-align: left; }
+.spice-now { font-size: 30px; }
+.spice-tag { display: inline-block; margin-top: 14px; padding: 6px 14px; background: rgba(28, 14, 34, 0.6); }

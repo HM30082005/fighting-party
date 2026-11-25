@@ -1,0 +1,9 @@
+{
+  "note": "Each case must give one answer per question with the right indexes.",
+  "cases": [
+    { "name": "Sam, two blanks", "target": "Sam", "about": "a person in a red hoodie and glasses; Here for the snacks", "spice": "nolimits",
+      "questions": [ { "index": 0, "category": "drunk", "text": "What does Sam always do after a few drinks?" }, { "index": 3, "category": "groupChat", "text": "What kind of messages does Sam send at 3 AM?" } ] },
+    { "name": "Tom, family, one blank", "target": "Tom", "about": "a bearded man holding an acoustic guitar; Plays Wonderwall unprompted", "spice": "family",
+      "questions": [ { "index": 2, "category": "survival", "text": "How would Tom die first in a horror movie?" } ] }
+  ]
+}

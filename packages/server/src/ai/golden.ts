@@ -9,7 +9,18 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { AIService } from './AIService.ts';
 import { PROMPTS_DIR, listPrompts } from './prompts.ts';
-import { checkAiTask, describePhotoTask, dressFighterTask, figureImage, visionCheckTask, type CharacterSheet } from './tasks.ts';
+import {
+  checkAiTask,
+  describePhotoTask,
+  dressFighterTask,
+  figureImage,
+  inventAnswersTask,
+  visionCheckTask,
+  writeQuestionsTask,
+  type CharacterSheet,
+  type InventAnswersInput,
+} from './tasks.ts';
+import type { SpiceLevel, SurveyCategory } from '@fp/shared';
 import { shapeImage, type TestColor, type TestShape } from './testImages.ts';
 import { PROVIDER_IDS, type AIImage, type AITask, type ProviderId } from './types.ts';
 
@@ -52,6 +63,12 @@ function taskFor(prompt: string, c: Case): { task: AITask<any>; expect?: Record<
     return { task: describePhotoTask(img, c.name.slice(0, 24), { cache: false }), expect: c.expect as Record<string, unknown> };
   }
   if (prompt === 'dress-fighter') return { task: dressFighterTask(c.sheet as CharacterSheet, { cache: false }), expect: c.expect as Record<string, unknown> };
+  if (prompt === 'write-questions') {
+    return { task: writeQuestionsTask({ name: String(c.target), about: String(c.about), spice: c.spice as SpiceLevel, categories: c.categories as SurveyCategory[] }) };
+  }
+  if (prompt === 'invent-answer') {
+    return { task: inventAnswersTask({ name: String(c.target), about: String(c.about), spice: c.spice as SpiceLevel, questions: c.questions as InventAnswersInput['questions'] }) };
+  }
   throw new Error(`No golden runner for "${prompt}" yet`);
 }
 

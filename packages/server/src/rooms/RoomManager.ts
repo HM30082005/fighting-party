@@ -36,6 +36,7 @@ export class RoomManager {
       onHit: (hit) => this.opts.onHit?.(room, hit),
       onFrame: (frame) => this.opts.onFrame?.(room, frame),
       makeFighter: this.opts.makeFighter,
+      survey: this.opts.survey,
       log: this.opts.log,
     });
     this.rooms.set(code, room);

@@ -4,10 +4,11 @@ A private Jackbox-style party fighting game. The host's laptop runs the game and
 big screen (stream it on Discord); everyone else plays from their phone by opening a link.
 
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
-**stage 4 (fighting core)**, **stage 5 (AI layer)** and **stage 6 (fighters from photos)**. Round 1 turns each
-player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real fights
-(simulated on the server, drawn live on the big screen). Rounds 2 and 3 still use placeholder content and
-abilities are a fireball stand-in until stages 7 to 9.
+**stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)** and **stage 7 (roast survey)**.
+Round 1 turns each player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real
+fights (simulated on the server, drawn live on the big screen). Round 2 has everyone answer AI-written questions
+about a friend; the answers are stored for the abilities. Round 3 still uses placeholder cards and abilities are a
+fireball stand-in until stages 8 and 9.
 
 ## Run it
 
@@ -28,7 +29,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 80 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # 94 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -45,6 +46,30 @@ so two normal tabs of the same browser count as the same player).
 official `cloudflared` binary once (or uses one already installed, e.g. `brew install cloudflared`).
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
+
+## Roast survey (stage 7)
+
+Round 2: everyone answers 4 questions about one friend on their phone (A about B, B about C, C about A, shuffled
+every game, nobody gets themselves). The answers become that friend's abilities in stages 8 and 9.
+
+- **Fresh questions every game.** The AI (`write-questions`) writes one question per category for each friend, using
+  their name and what it saw in their photo. Each set covers 4 different categories out of the plan's 12 (legendary
+  night out, drunk behaviour, signature habit, catchphrase, worst decision, embarrassing moment, hidden talent, food,
+  group chat persona, survival instinct, rival or nemesis, superpower in disguise). Never cached, never yes/no.
+- **Written during round 1.** A friend's questions start as soon as their fighter is ready, so round 2 usually starts
+  with questions waiting (about 4 seconds each with Claude Code).
+- **Backup bank.** 60 hand-written questions, 5 per category (`packages/server/src/survey/questionBank.ts`). Used
+  when the AI is switched off, fails, or takes longer than 20 seconds into round 2.
+- **Make something up.** The 🎲 button (or a blank answer, or running out of time) lets the AI invent an answer in
+  the spirit of the question (`invent-answer`, one call per friend once their author is done). If the AI can't, a
+  line from the backup list is used. Made-up answers are marked as invented.
+- **Roast level.** The host picks it in the lobby: Family-friendly, Pub level or No limits (default). No limits
+  blocks only slurs and real threats. The host page remembers the choice.
+- **AI on/off.** `/settings` has a "Use the AI in games" switch. Off = random fighters, backup questions and backup
+  made-up answers; the Test buttons still work.
+- **For stages 8 and 9:** `room.surveyStories(friendId)` gives every story about a fighter (category, question,
+  answer, author, invented), and `await room.surveyStoriesReady()` waits for made-up answers still being written.
+- Preview the big screen: `/host?demo=survey-writing` and `/host?demo=survey`.
 
 ## Fighters from photos (stage 6)
 

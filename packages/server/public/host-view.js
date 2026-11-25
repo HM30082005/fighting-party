@@ -18,6 +18,12 @@ const SPLASHES = [
   'Now with 100% more roasting!', 'Friendships not included!', 'Built on lies about your friends!',
   'Pixel-perfect betrayal!', 'No refunds!', 'Phones out!', 'Your mum would be proud!', 'Bring snacks!',
 ];
+const SPICE = [
+  ['family', 'Family-friendly', 'Playful teasing anyone could hear'],
+  ['pub', 'Pub level', 'Drunk stories and nights out are in'],
+  ['nolimits', 'No limits', 'Anything goes except slurs and real threats'],
+];
+const spiceName = (v) => (SPICE.find((x) => x[0] === v) ?? SPICE[2])[1];
 const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'PUNCH', kick: 'KICK', block: 'BLOCK', ab0: 'AB1', ab1: 'AB2', ab2: 'AB3' };
 
 /**
@@ -182,8 +188,18 @@ export function createHostView(root, handlers = {}) {
           <div class="url">${esc(s.joinUrl.replace(/^https?:\/\//, ''))}</div>
           ${local ? '<div class="warn">No tunnel or Wi-Fi address yet: only this computer can join.</div>' : ''}
           ${!local && !watching ? `<div class="watch-hint">Far away? Watch live at <b>${esc(s.joinUrl.replace(/^https?:\/\//, '').replace('/?room=', '/watch?room='))}</b></div>` : ''}
-          <div class="px-label" style="margin-top:28px">Room code</div>
-          <div class="code">${[...s.code].map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+          <div class="code-row">
+            <div>
+              <div class="px-label" style="margin-top:28px">Room code</div>
+              <div class="code">${[...s.code].map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+            </div>
+            <div class="spice" role="group" aria-label="Roast level">
+              <div class="px-label">Roast level</div>
+              ${watching
+                ? `<div class="spice-now">${esc(spiceName(s.spice))}</div>`
+                : SPICE.map(([v, label, tip]) => `<button class="px-btn ${v === (s.spice ?? 'nolimits') ? '' : 'dark'}" data-spice="${v}" title="${esc(tip)}">${esc(label)}</button>`).join('')}
+            </div>
+          </div>
         </div>
         <div class="px-panel px-notch qr">
           <img alt="QR code to join" src="${esc(s.qrSrc ?? `/api/rooms/${s.code}/qr.svg?u=${encodeURIComponent(s.joinUrl)}`)}">
@@ -206,13 +222,20 @@ export function createHostView(root, handlers = {}) {
     const s = state;
     const r = ROUNDS[s.phase];
     const done = s.players.filter((p) => p.done).length;
+    let text = r.text;
+    if (s.phase === 'survey') {
+      text = s.surveyStatus === 'writing'
+        ? 'The AI is writing fresh questions about each of you. Get your phones ready…'
+        : 'Answer questions about a friend on your phone. Real stories become their special moves. Nobody sees who wrote what.';
+    }
     return `
       ${corner()}
       ${timerHtml()}
       <div class="round-head">
         <div class="px-label">Round ${r.n} of 4</div>
         <h1 class="px-title round-title">${esc(r.title)}</h1>
-        <p class="round-text">${esc(r.text)}</p>
+        <p class="round-text">${esc(text)}</p>
+        ${s.phase === 'survey' ? `<div class="px-label spice-tag">Roast level: ${esc(spiceName(s.spice))}</div>` : ''}
       </div>
       <div class="crowd">
         ${s.players.map((p) => plate(p, {
@@ -338,7 +361,7 @@ export function createHostView(root, handlers = {}) {
     const live = liveMatch();
     if (live) return `fight:${live.fightId}:${live.index}:${live.a}:${live.b}:${s.players.map((p) => p.id + p.name + p.color).join()}`;
     if (s.phase === 'tournament') return `tour:${JSON.stringify(s.tournament)}:${s.players.map((p) => p.id + p.connected).join()}`;
-    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}`;
+    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}:${s.spice}:${s.surveyStatus}`;
   }
 
   function wire() {
@@ -360,6 +383,7 @@ export function createHostView(root, handlers = {}) {
     if (start) start.onclick = () => handlers.onStart?.();
     const again = root.querySelector('#againBtn');
     if (again) again.onclick = () => handlers.onRestart?.();
+    root.querySelectorAll('[data-spice]').forEach((b) => (b.onclick = () => handlers.onSpice?.(b.dataset.spice)));
     root.querySelectorAll('[data-kick]').forEach((b) => (b.onclick = () => handlers.onKick?.(b.dataset.kick)));
   }
 

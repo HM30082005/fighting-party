@@ -57,6 +57,7 @@
       const res = await fetch('/api/ai/status');
       if (!res.ok) return null;
       const st = await res.json();
+      if (st.settings?.enabled === false) return { ok: false, text: 'AI: switched off (backup questions)' };
       const first = st.providers.find((p) => p.id === st.chain[0]);
       const t = first?.lastTest;
       if (t) return { ok: t.ok, text: t.ok ? `AI: ${first.label.split(' (')[0]} works` : `AI: ${first.label.split(' (')[0]} failed its test` };
@@ -69,6 +70,13 @@
         const res = await emit(socket, 'host:create');
         if (!res.ok) return view.startError(res.error);
         sessionStorage.setItem('fp-host', JSON.stringify({ roomCode: res.roomCode, hostToken: res.hostToken }));
+        // The roast level the host picked last time.
+        const spice = localStorage.getItem('fp-spice');
+        if (spice) call('host:settings', { spice });
+      },
+      onSpice(spice) {
+        try { localStorage.setItem('fp-spice', spice); } catch { /* private mode */ }
+        call('host:settings', { spice });
       },
       onStart: () => call('host:start'),
       onSkip: () => call('host:skip'),

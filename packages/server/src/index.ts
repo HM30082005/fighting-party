@@ -64,7 +64,9 @@ if (useTunnel) {
 if (openBrowser) openInBrowser(`${server.localUrl}/host`);
 
 // Stage 5: one tiny AI call so problems (not installed, logged out, limits) show up before a game.
-if (server.ai.settings.get().startupCheck && !flag('no-ai-check')) {
+if (!server.ai.settings.get().enabled) {
+  log(`AI: switched off in settings (${server.localUrl}/settings). Games use random fighters and backup questions.`);
+} else if (server.ai.settings.get().startupCheck && !flag('no-ai-check')) {
   const first = server.ai.settings.chain()[0]!;
   log(`AI: checking ${PROVIDER_LABELS[first]}... (AI settings: ${server.localUrl}/settings)`);
   server.ai

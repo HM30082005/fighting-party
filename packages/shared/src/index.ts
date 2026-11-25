@@ -27,6 +27,44 @@ export const ROOM_CODE_LENGTH = 4;
 export const NAME_MAX_LENGTH = 16;
 export const SURVEY_ANSWER_MAX_LENGTH = 280;
 
+// ---------------------------------------------------------------------------
+// Round 2: roast survey (stage 7)
+// ---------------------------------------------------------------------------
+
+/** Questions each player answers about the friend they were assigned. */
+export const SURVEY_QUESTIONS_PER_PLAYER = 4;
+
+/** How spicy the survey gets. The host picks it in the lobby. */
+export const SPICE_LEVELS = ['family', 'pub', 'nolimits'] as const;
+export type SpiceLevel = (typeof SPICE_LEVELS)[number];
+export const DEFAULT_SPICE: SpiceLevel = 'nolimits';
+export const SPICE_LABELS: Record<SpiceLevel, string> = {
+  family: 'Family-friendly',
+  pub: 'Pub level',
+  nolimits: 'No limits',
+};
+
+/** The 12 kinds of story the survey digs for (the plan's categories). */
+export const SURVEY_CATEGORIES = [
+  'nightOut', 'drunk', 'habit', 'catchphrase', 'worstDecision', 'embarrassing',
+  'talent', 'food', 'groupChat', 'survival', 'nemesis', 'secretPower',
+] as const;
+export type SurveyCategory = (typeof SURVEY_CATEGORIES)[number];
+export const SURVEY_CATEGORY_LABELS: Record<SurveyCategory, string> = {
+  nightOut: 'Legendary night out',
+  drunk: 'Drunk behaviour',
+  habit: 'Signature habit',
+  catchphrase: 'Catchphrase',
+  worstDecision: 'Worst decision',
+  embarrassing: 'Embarrassing moment',
+  talent: 'Hidden talent or obsession',
+  food: 'Food and appetite',
+  groupChat: 'Group chat persona',
+  survival: 'Survival instinct',
+  nemesis: 'Rivalry or nemesis',
+  secretPower: 'Superpower in disguise',
+};
+
 export const PLAYER_COLORS = [
   '#e74c3c', // red
   '#3498db', // blue
@@ -134,7 +172,13 @@ export type CreateSubmission = z.infer<typeof createSubmissionSchema>;
 export const surveySubmissionSchema = z.object({
   questionIndex: z.number().int().min(0).max(20),
   answer: z.string().trim().max(SURVEY_ANSWER_MAX_LENGTH),
+  /** "Make something up": the AI invents an answer in the spirit of the question. */
+  madeUp: z.boolean().optional(),
 });
+
+/** Host settings that can be changed in the lobby. */
+export const hostSettingsSchema = z.object({ spice: z.enum(SPICE_LEVELS) });
+export type HostSettingsInput = z.input<typeof hostSettingsSchema>;
 
 /** Round 3: keep exactly 3 of the 5 offered cards. */
 export const draftSubmissionSchema = z.object({
@@ -226,6 +270,10 @@ export interface RoomState {
   hostConnected: boolean;
   joinUrl: string;
   tournament: TournamentView | null;
+  /** How spicy the roast survey gets (host's lobby setting). */
+  spice: SpiceLevel;
+  /** Round 2 only: 'writing' while the AI still writes questions for someone, then 'answering'. */
+  surveyStatus: 'writing' | 'answering' | null;
 }
 
 export interface StubCard {
@@ -345,7 +393,12 @@ export interface PrivateState {
   survey: {
     targetId: string;
     targetName: string;
+    /** 'writing' = the AI is still writing your questions (questions is empty until then). */
+    status: 'writing' | 'ready';
     questions: string[];
+    /** Category label per question, e.g. "Legendary night out". */
+    categories: string[];
+    /** null = not answered yet. A "Make something up" answer shows as MADE_UP_PLACEHOLDER until the AI writes it. */
     answers: (string | null)[];
   } | null;
   draft: { cards: StubCard[]; picks: number[] | null } | null;
@@ -369,7 +422,15 @@ export interface HitEvent {
 
 /** Extra data the big screen gets (not shown to players). */
 export interface HostState {
-  surveyAnswers: { authorId: string; targetId: string; question: string; answer: string }[];
+  surveyAnswers: {
+    authorId: string;
+    targetId: string;
+    category: SurveyCategory;
+    question: string;
+    answer: string;
+    /** true when the AI (or the backup list) made the answer up. */
+    invented: boolean;
+  }[];
 }
 
 // ---------------------------------------------------------------------------
@@ -396,6 +457,7 @@ export interface ClientToServerEvents {
   'host:kick': (input: { playerId: string }, ack: Ack) => void;
   'host:restart': (ack: Ack) => void;
   'host:close': (ack: Ack) => void;
+  'host:settings': (input: HostSettingsInput, ack: Ack) => void;
 
   'viewer:watch': (input: ViewerWatchInput, ack: Ack) => void;
 

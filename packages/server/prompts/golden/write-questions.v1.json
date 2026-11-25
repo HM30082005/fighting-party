@@ -1,0 +1,9 @@
+{
+  "note": "Each case must give 4 valid questions in the requested categories (the schema checks the order, length and no yes/no).",
+  "cases": [
+    { "name": "Sam, no limits", "target": "Sam", "about": "a person in a red hoodie and glasses; Here for the snacks", "spice": "nolimits", "categories": ["drunk", "nightOut", "food", "groupChat"] },
+    { "name": "Priya, pub level", "target": "Priya", "about": "a woman in a yellow summer dress and straw sun hat; Main character energy", "spice": "pub", "categories": ["embarrassing", "catchphrase", "worstDecision", "drunk"] },
+    { "name": "Tom, family", "target": "Tom", "about": "a bearded man holding an acoustic guitar; Plays Wonderwall unprompted", "spice": "family", "categories": ["talent", "survival", "nemesis", "secretPower"] },
+    { "name": "Kai, no description", "target": "Kai", "about": "unknown (random fighter)", "spice": "nolimits", "categories": ["habit", "worstDecision", "embarrassing", "nightOut"] }
+  ]
+}

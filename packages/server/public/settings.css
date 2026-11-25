@@ -47,3 +47,5 @@ input[type='checkbox'], input[type='radio'] { width: 20px; height: 20px; accent-
 .sw { display: inline-block; width: 16px; height: 16px; vertical-align: -2px; border: 2px solid var(--night); outline: 1px solid rgba(255, 255, 255, 0.4); }
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 5; background: var(--panel-solid); border: var(--u) solid var(--good); padding: 8px 16px; }
 #toast.bad { border-color: var(--bad); }
+
+.warn-line { color: #ffd25a; margin: 6px 0 0; }

@@ -1,19 +1,8 @@
 /**
- * Placeholder content for stage 1. Later stages replace these with AI output
- * (survey questions from write-questions, cards from make-abilities).
+ * Placeholder content for stage 1. Later stages replace these with AI output. Survey questions
+ * moved to src/survey (stage 7); the ability cards are replaced by make-abilities in stage 9.
  */
 import type { StubCard } from '@fp/shared';
-
-export const STUB_SURVEY_QUESTIONS = [
-  "What's the most embarrassing thing they've done in front of the group?",
-  'What do they always do?',
-  'What would their weapon be?',
-  "What's their catchphrase?",
-  'What would they do if they won the lottery tomorrow?',
-  "What's the worst advice they've ever given?",
-];
-
-export const SURVEY_QUESTIONS_PER_PLAYER = 3;
 
 const STUB_ABILITIES: Omit<StubCard, 'id'>[] = [
   { name: 'Placeholder Punch', type: 'Melee?', cooldown: 4, hint: 'Hits hard, probably', description: 'A big punch for 12 damage. (Placeholder until the AI makes real abilities.)' },
@@ -42,12 +31,3 @@ export function shuffleInPlace<T>(items: T[], random: () => number): T[] {
 export function stubCards(count: number, random: () => number): StubCard[] {
   return pickN(STUB_ABILITIES, count, random).map((c, id) => ({ ...c, id }));
 }
-
-/** Silly answers for the survey's "Make something up" button. */
-export const MAKE_SOMETHING_UP = [
-  'They once tried to microwave a whole watermelon.',
-  'Says "trust me" right before every bad idea.',
-  'A rubber chicken, swung with terrifying skill.',
-  'Fell asleep at their own birthday party.',
-  'Would buy a castle and then lose the keys.',
-];

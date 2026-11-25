@@ -1,12 +1,19 @@
 import { randomBytes } from 'node:crypto';
 import {
+  DEFAULT_SPICE,
   DRAFT_KEEP,
   DRAFT_OFFERED,
   GAME_PHASES,
   MAX_PLAYERS,
   MIN_PLAYERS,
   PLAYER_COLORS,
+  SURVEY_CATEGORY_LABELS,
+  SURVEY_QUESTIONS_PER_PLAYER,
+  hostSettingsSchema,
+  type HostSettingsInput,
   type HostState,
+  type SpiceLevel,
+  type SurveyCategory,
   type CreateSubmission,
   type CreateView,
   type FighterLook,
@@ -31,12 +38,32 @@ import { FightSim, TICK_MS, type SimHit } from '../fight/FightSim.ts';
 import { LagTracker } from '../fight/lag.ts';
 import { photoFromDataUrl, type FighterMakerFn } from '../fighters/FighterMaker.ts';
 import { randomLook } from '../fighters/looks.ts';
-import {
-  STUB_SURVEY_QUESTIONS,
-  SURVEY_QUESTIONS_PER_PLAYER,
-  pickN,
-  stubCards,
-} from './stubContent.ts';
+import { stubCards } from './stubContent.ts';
+import { bankQuestions, madeUpAnswer, pickCategories, type SurveyQuestion } from '../survey/questionBank.ts';
+import type { SurveyAI } from '../survey/SurveyWriter.ts';
+
+/** What the author's phone shows for an answer the AI makes up. */
+export const MADE_UP_PLACEHOLDER = '🎲 Made up by the AI';
+
+/** One survey answer, kept for the ability rounds (stages 8 and 9). */
+export interface SurveyStory {
+  authorId: string;
+  targetId: string;
+  category: SurveyCategory;
+  question: string;
+  answer: string;
+  /** Made up by the AI (or the backup list) instead of written by the author. */
+  invented: boolean;
+}
+
+interface SurveyAnswer {
+  text: string;
+  invented: boolean;
+  /** An invented answer the AI is still writing (text holds the backup until then). */
+  pending: boolean;
+  /** The AI has been asked for it already. */
+  asked?: boolean;
+}
 
 export class GameError extends Error {}
 
@@ -45,6 +72,8 @@ export interface Timings {
   /** Once everyone's fighter is ready, a short pause so the last one gets seen before round 2. */
   createRevealMs: number;
   surveyPerQuestionMs: number;
+  /** Round 2: longest wait for the AI's questions before the backup bank is used. */
+  surveyQuestionWaitMs: number;
   draftMs: number;
   /** How long fighters get to press Ready before a match starts anyway. */
   matchReadyMs: number;
@@ -61,6 +90,7 @@ export const DEFAULT_TIMINGS: Timings = {
   createMs: 180_000,
   createRevealMs: 6_000,
   surveyPerQuestionMs: 60_000,
+  surveyQuestionWaitMs: 20_000,
   draftMs: 90_000,
   matchReadyMs: 30_000,
   fightMs: 90_000,
@@ -80,6 +110,8 @@ export interface Player {
   disconnectedAt: number | null;
   /** Their fighter (stage 6). Kept between games so "Keep my fighter" works. */
   look: FighterLook | null;
+  /** What the AI saw in their photo ("a person in a red hoodie; Here for the snacks"), for the survey questions. */
+  about: string;
 }
 
 interface Match {
@@ -111,6 +143,8 @@ export interface RoomOptions {
   onFrame?: (frame: FightFrame) => void;
   /** Turns a round 1 photo into a fighter (stage 6). Without it photos give random fighters. */
   makeFighter?: FighterMakerFn;
+  /** Writes round 2 questions and made-up answers (stage 7). Without it the backup bank is used. */
+  survey?: SurveyAI;
   log?: (msg: string) => void;
 }
 
@@ -155,9 +189,24 @@ export class Room {
   /** Bumped for every photo, so a late answer for an old photo (or an old game) is ignored. */
   private createJobs = new Map<string, number>();
   private jobCounter = 0;
+  /** Host's lobby setting: how spicy the survey gets. */
+  spice: SpiceLevel = DEFAULT_SPICE;
+  /** Bumped for every game, so a late AI answer from an earlier game is ignored. */
+  private gameNo = 0;
+  /** Round 2: author → the friend they write about. */
   private surveyTargets = new Map<string, string>();
-  private surveyQuestions = new Map<string, string[]>();
-  private surveyAnswers = new Map<string, (string | null)[]>();
+  /** Round 2: the questions about each friend (written by the AI during round 1, or from the bank). */
+  private targetQuestions = new Map<string, { questions: SurveyQuestion[]; source: 'ai' | 'bank' }>();
+  /** Question sets the AI is writing: friend → job number. */
+  private questionJobs = new Map<string, number>();
+  /** Bank questions given out this game, so two friends don't get the very same one. */
+  private usedBank = new Set<string>();
+  /** True at the start of round 2 while someone's questions are still being written. */
+  private surveyWriting = false;
+  /** Author → their answers (exists once their questions are in). */
+  private surveyAnswers = new Map<string, (SurveyAnswer | null)[]>();
+  /** "Make something up" answers the AI is writing. */
+  private inventions = new Set<Promise<void>>();
   private draftCards = new Map<string, StubCard[]>();
   private draftPicks = new Map<string, number[]>();
   private matches: Match[] = [];
@@ -205,6 +254,7 @@ export class Room {
       socketId: null,
       disconnectedAt: null,
       look: null,
+      about: '',
     };
     this.players.set(player.id, player);
     this.touch();
@@ -282,6 +332,7 @@ export class Room {
     if (this.phase !== 'lobby') throw new GameError('The game is already running.');
     if (this.players.size < MIN_PLAYERS) throw new GameError(`Need at least ${MIN_PLAYERS} players to start.`);
     this.gameStartedAt = Date.now();
+    this.gameNo++;
     this.enterPhase('create');
   }
 
@@ -310,6 +361,16 @@ export class Room {
     this.closed = true;
   }
 
+  /** Host settings (lobby only, so a game's questions all use one spice level). */
+  setSettings(raw: HostSettingsInput): void {
+    this.assertOpen();
+    const parsed = hostSettingsSchema.safeParse(raw);
+    if (!parsed.success) throw new GameError('Unknown setting.');
+    if (parsed.data.spice !== this.spice && this.phase !== 'lobby') throw new GameError('The roast level can only be changed in the lobby.');
+    this.spice = parsed.data.spice;
+    this.touch();
+  }
+
   get isClosed(): boolean {
     return this.closed;
   }
@@ -328,9 +389,13 @@ export class Room {
         this.submitCreate(player, input.data);
         break;
       case 'survey': {
-        const answers = this.surveyAnswers.get(playerId)!;
-        if (input.data.questionIndex >= answers.length) throw new GameError('No such question.');
-        answers[input.data.questionIndex] = input.data.answer || '(left blank)';
+        const answers = this.surveyAnswers.get(playerId);
+        if (!answers) throw new GameError('Your questions are still being written. Hang on!');
+        const i = input.data.questionIndex;
+        if (i >= answers.length) throw new GameError('No such question.');
+        const text = input.data.answer.trim();
+        answers[i] = input.data.madeUp || !text ? this.madeUp(playerId, i) : { text, invented: false, pending: false };
+        if (answers.every((a) => a !== null)) this.inventFor(playerId);
         break;
       }
       case 'draft': {
@@ -369,13 +434,16 @@ export class Room {
       this.createJobs.delete(id);
       this.setCreateView(id, { status: 'ready', message: 'Same fighter as last game.', subject: view?.subject ?? '', vibe: view?.vibe ?? '' });
       this.createDone.add(id);
+      this.prepareQuestions(id);
       return;
     }
     if (data.kind === 'random' || data.kind === 'stub') {
       this.createJobs.delete(id);
       player.look = randomLook(id + ':' + Date.now() + ':' + this.opts.random(), player.color);
+      player.about = '';
       this.setCreateView(id, { status: 'ready', message: 'A mystery fighter it is!', subject: '', vibe: '' });
       this.createDone.add(id);
+      this.prepareQuestions(id);
       return;
     }
     if (view?.status === 'working') throw new GameError('Still drawing your last photo. Hang on!');
@@ -388,8 +456,10 @@ export class Room {
     const maker = this.opts.makeFighter;
     if (!maker) {
       player.look = randomLook(id + ':' + Date.now(), player.color);
+      player.about = '';
       this.setCreateView(id, { status: 'ready', message: 'The AI is switched off, so you got a mystery fighter.', subject: '', vibe: '' });
       this.createDone.add(id);
+      this.prepareQuestions(id);
       return;
     }
     const job = ++this.jobCounter;
@@ -414,8 +484,12 @@ export class Room {
           this.setCreateView(id, { status: 'rejected', message: res.reason, subject: '', vibe: '' });
         } else {
           player.look = res.look;
+          player.about = res.subject ? [res.subject, res.source !== 'random' ? res.vibe : ''].filter(Boolean).join('; ') : '';
           this.setCreateView(id, { status: 'ready', message: res.source === 'ai' ? 'Your fighter is ready!' : res.vibe, subject: res.subject, vibe: res.vibe });
-          if (this.phase === 'create') this.createDone.add(id);
+          if (this.phase === 'create') {
+            this.createDone.add(id);
+            this.prepareQuestions(id);
+          }
         }
         this.touch();
         if (this.phase === 'create') this.maybeFinishCreate();
@@ -440,6 +514,150 @@ export class Room {
   private createView(id: string): CreateView {
     const v = this.createViews.get(id) ?? { submitted: false, status: 'idle', message: '', subject: '', vibe: '' };
     return { ...v, submitted: this.createDone.has(id) };
+  }
+
+  // -------------------------------------------------------------------------
+  // Round 2: roast survey (stage 7)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Starts writing the questions about one friend. Called as soon as their fighter is ready in
+   * round 1 (so the questions are usually waiting when round 2 starts), and at the start of round 2
+   * for anyone still missing. Without the AI, the backup bank answers at once.
+   */
+  private prepareQuestions(targetId: string): void {
+    if (this.phase !== 'create' && this.phase !== 'survey') return;
+    if (this.phase === 'survey' && this.targetQuestions.has(targetId)) return;
+    const player = this.players.get(targetId);
+    if (!player) return;
+    const categories = pickCategories(this.spice, this.opts.random);
+    const ai = this.opts.survey;
+    if (!ai) return this.useBank(targetId, categories);
+    const job = ++this.jobCounter;
+    const game = this.gameNo;
+    this.questionJobs.set(targetId, job);
+    const current = () => !this.closed && this.gameNo === game && this.questionJobs.get(targetId) === job;
+    ai.writeQuestions({ name: player.name, about: player.about, spice: this.spice, categories })
+      .then((questions) => {
+        if (!current()) return;
+        this.questionJobs.delete(targetId);
+        // Once round 2 handed out backup questions for this friend, a late answer is not used.
+        if (this.phase === 'survey' && this.targetQuestions.has(targetId)) return;
+        if (this.phase !== 'create' && this.phase !== 'survey') return;
+        this.targetQuestions.set(targetId, { questions, source: 'ai' });
+        if (this.phase === 'survey') {
+          this.assignQuestions();
+          this.touch();
+        }
+      })
+      .catch((e: Error) => {
+        if (!current()) return;
+        this.questionJobs.delete(targetId);
+        this.opts.log?.(`Survey questions about ${player.name}: using the backup bank (${e.message.slice(0, 300)})`);
+        if (this.phase === 'create' || (this.phase === 'survey' && !this.targetQuestions.has(targetId))) {
+          this.useBank(targetId, categories);
+          if (this.phase === 'survey') {
+            this.assignQuestions();
+            this.touch();
+          }
+        }
+      });
+  }
+
+  private useBank(targetId: string, categories = pickCategories(this.spice, this.opts.random)): void {
+    const name = this.players.get(targetId)?.name ?? 'your friend';
+    this.questionJobs.delete(targetId);
+    this.targetQuestions.set(targetId, { questions: bankQuestions(name, categories, this.spice, this.opts.random, this.usedBank), source: 'bank' });
+  }
+
+  /** Gives each author their questions once the set about their friend is in. */
+  private assignQuestions(): void {
+    for (const [author, target] of this.surveyTargets) {
+      const set = this.targetQuestions.get(target);
+      if (set && !this.surveyAnswers.has(author)) this.surveyAnswers.set(author, set.questions.map(() => null));
+    }
+    if (this.surveyWriting && this.surveyAnswers.size === this.surveyTargets.size) this.startAnswering();
+  }
+
+  /** Everyone has questions: the answer clock starts. */
+  private startAnswering(): void {
+    this.surveyWriting = false;
+    this.setDeadline(this.opts.timings.surveyPerQuestionMs * SURVEY_QUESTIONS_PER_PLAYER);
+  }
+
+  /** Waited long enough for the AI: everyone still missing questions gets the backup bank. */
+  private fillMissingQuestions(): void {
+    for (const target of this.surveyTargets.values()) {
+      if (!this.targetQuestions.has(target)) this.useBank(target);
+    }
+  }
+
+  private questionsFor(authorId: string): SurveyQuestion[] {
+    const target = this.surveyTargets.get(authorId);
+    return (target && this.targetQuestions.get(target)?.questions) || [];
+  }
+
+  /** A "Make something up" (or blank, or timed-out) answer: the backup now, the AI's version later. */
+  private madeUp(authorId: string, index: number): SurveyAnswer {
+    const q = this.questionsFor(authorId)[index];
+    return { text: madeUpAnswer(q?.category ?? 'habit', this.opts.random, this.usedBank), invented: true, pending: !!this.opts.survey };
+  }
+
+  /** Asks the AI to invent every pending answer of one author, in one call. */
+  private inventFor(authorId: string): void {
+    const ai = this.opts.survey;
+    const answers = this.surveyAnswers.get(authorId);
+    const targetId = this.surveyTargets.get(authorId);
+    const target = targetId ? this.players.get(targetId) : undefined;
+    if (!ai || !answers || !target) return;
+    const questions = this.questionsFor(authorId);
+    const todo = answers.flatMap((a, index) => (a?.pending && !a.asked ? [{ index, category: questions[index]!.category, text: questions[index]!.text }] : []));
+    if (!todo.length) return;
+    for (const { index } of todo) answers[index]!.asked = true;
+    const game = this.gameNo;
+    const job = ai
+      .inventAnswers({ name: target.name, about: target.about, spice: this.spice, questions: todo })
+      .then((made) => {
+        if (this.gameNo !== game) return;
+        for (const { index } of todo) {
+          const a = answers[index];
+          const text = made.get(index);
+          if (a?.pending && text) answers[index] = { text, invented: true, pending: false };
+        }
+      })
+      .catch((e: Error) => this.opts.log?.(`Made-up answers about ${target.name}: using the backup list (${e.message.slice(0, 300)})`))
+      .finally(() => {
+        // Whatever happened, the backup text stands now.
+        for (const { index } of todo) {
+          const a = answers[index];
+          if (a?.pending) answers[index] = { ...a, pending: false };
+        }
+        this.inventions.delete(job);
+        if (this.gameNo === game && !this.closed) this.touch();
+      });
+    this.inventions.add(job);
+  }
+
+  /** Resolves once every made-up answer is written (the ability rounds wait for this). */
+  async surveyStoriesReady(): Promise<void> {
+    while (this.inventions.size) await Promise.allSettled([...this.inventions]);
+  }
+
+  /**
+   * Round 2's answers, for the ability rounds (stages 8 and 9): every story about one friend, or
+   * about everyone. Kept until the next game starts.
+   */
+  surveyStories(targetId?: string): SurveyStory[] {
+    const out: SurveyStory[] = [];
+    for (const [authorId, answers] of this.surveyAnswers) {
+      const t = this.surveyTargets.get(authorId)!;
+      if (targetId && t !== targetId) continue;
+      const qs = this.questionsFor(authorId);
+      answers.forEach((a, i) => {
+        if (a) out.push({ authorId, targetId: t, category: qs[i]!.category, question: qs[i]!.text, answer: a.text, invented: a.invented });
+      });
+    }
+    return out;
   }
 
   /**
@@ -515,18 +733,17 @@ export class Room {
         this.createDone.clear();
         this.createViews.clear();
         this.createJobs.clear();
+        this.clearSurvey();
         this.setDeadline(t.createMs);
         break;
       case 'survey':
         this.surveyTargets = surveyLoop(ids, r);
-        this.surveyQuestions.clear();
         this.surveyAnswers.clear();
-        for (const id of ids) {
-          const qs = pickN(STUB_SURVEY_QUESTIONS, SURVEY_QUESTIONS_PER_PLAYER, r);
-          this.surveyQuestions.set(id, qs);
-          this.surveyAnswers.set(id, qs.map(() => null));
-        }
-        this.setDeadline(t.surveyPerQuestionMs * SURVEY_QUESTIONS_PER_PLAYER);
+        for (const id of ids) if (!this.targetQuestions.has(id) && !this.questionJobs.has(id)) this.prepareQuestions(id);
+        this.surveyWriting = true;
+        this.assignQuestions();
+        // Still waiting on the AI for someone: give it a little while, then use the backup bank.
+        if (this.surveyWriting) this.setDeadline(t.surveyQuestionWaitMs);
         break;
       case 'draft':
         this.draftCards.clear();
@@ -573,15 +790,24 @@ export class Room {
         for (const p of this.players.values()) {
           if (!this.createDone.has(p.id) || !p.look) {
             const job = this.createJobs.get(p.id);
-            if (!p.look || job === undefined) p.look = randomLook(p.id + ':' + this.gameStartedAt, p.color);
+            if (!p.look || job === undefined) {
+              p.look = randomLook(p.id + ':' + this.gameStartedAt, p.color);
+              p.about = '';
+            }
           }
         }
         break;
       case 'survey':
-        for (const answers of this.surveyAnswers.values()) {
+        // Skipped or out of time: missing questions come from the bank and every unanswered
+        // question is made up, so each fighter still has 4 stories for their abilities.
+        this.surveyWriting = false;
+        this.fillMissingQuestions();
+        this.assignQuestions();
+        for (const [author, answers] of this.surveyAnswers) {
           answers.forEach((a, i) => {
-            if (a === null) answers[i] = '(ran out of time)';
+            if (a === null) answers[i] = this.madeUp(author, i);
           });
+          this.inventFor(author);
         }
         break;
       case 'draft':
@@ -729,6 +955,12 @@ export class Room {
   private onTimeout(): void {
     this.timer = null;
     if (this.closed) return;
+    if (this.phase === 'survey' && this.surveyWriting) {
+      this.fillMissingQuestions();
+      this.assignQuestions();
+      this.touch();
+      return;
+    }
     if (this.phase === 'tournament') this.stepMatch();
     else this.finishPhase();
   }
@@ -741,8 +973,10 @@ export class Room {
     switch (this.phase) {
       case 'create':
         return this.createDone.has(id);
-      case 'survey':
-        return (this.surveyAnswers.get(id) ?? []).every((a) => a !== null);
+      case 'survey': {
+        const answers = this.surveyAnswers.get(id);
+        return !!answers && answers.every((a) => a !== null);
+      }
       case 'draft':
         return this.draftPicks.has(id);
       case 'tournament': {
@@ -770,9 +1004,8 @@ export class Room {
     this.createDone.clear();
     this.createViews.clear();
     this.createJobs.clear();
-    this.surveyTargets.clear();
-    this.surveyQuestions.clear();
-    this.surveyAnswers.clear();
+    this.clearSurvey();
+    this.gameNo++;
     this.draftCards.clear();
     this.draftPicks.clear();
     this.matches = [];
@@ -780,6 +1013,15 @@ export class Room {
     this.stopFightLoop();
     this.fight = null;
     this.abilityUsed.clear();
+  }
+
+  private clearSurvey(): void {
+    this.surveyTargets.clear();
+    this.targetQuestions.clear();
+    this.questionJobs.clear();
+    this.usedBank.clear();
+    this.surveyAnswers.clear();
+    this.surveyWriting = false;
   }
 
   private touch(): void {
@@ -854,6 +1096,8 @@ export class Room {
       hostConnected: this.hostSocketId !== null,
       joinUrl,
       tournament,
+      spice: this.spice,
+      surveyStatus: this.phase === 'survey' ? (this.surveyWriting ? 'writing' : 'answering') : null,
     };
   }
 
@@ -868,15 +1112,7 @@ export class Room {
       name: p.name,
       phase: this.phase,
       create: this.phase === 'create' ? this.createView(playerId) : null,
-      survey:
-        this.phase === 'survey' && target
-          ? {
-              targetId: target,
-              targetName: this.players.get(target)?.name ?? '???',
-              questions: this.surveyQuestions.get(playerId) ?? [],
-              answers: this.surveyAnswers.get(playerId) ?? [],
-            }
-          : null,
+      survey: this.phase === 'survey' && target ? this.surveyView(playerId, target) : null,
       draft:
         this.phase === 'draft'
           ? { cards: this.draftCards.get(playerId) ?? [], picks: this.draftPicks.get(playerId) ?? null }
@@ -887,6 +1123,19 @@ export class Room {
       kit: this.phase === 'tournament' || this.phase === 'results' ? this.kit(playerId) : null,
       fight: inMatch && this.fight ? this.fightView(playerId) : null,
       nextMatch: this.phase === 'tournament' && !inMatch ? this.nextMatchFor(playerId) : null,
+    };
+  }
+
+  private surveyView(playerId: string, target: string): NonNullable<PrivateState['survey']> {
+    const answers = this.surveyAnswers.get(playerId);
+    const qs = answers ? this.questionsFor(playerId) : [];
+    return {
+      targetId: target,
+      targetName: this.players.get(target)?.name ?? '???',
+      status: answers ? 'ready' : 'writing',
+      questions: qs.map((q) => q.text),
+      categories: qs.map((q) => SURVEY_CATEGORY_LABELS[q.category]),
+      answers: (answers ?? []).map((a) => (a === null ? null : a.invented ? MADE_UP_PLACEHOLDER : a.text)),
     };
   }
 
@@ -918,15 +1167,6 @@ export class Room {
   }
 
   hostState(): HostState {
-    const surveyAnswers: HostState['surveyAnswers'] = [];
-    for (const [authorId, answers] of this.surveyAnswers) {
-      const qs = this.surveyQuestions.get(authorId) ?? [];
-      answers.forEach((answer, i) => {
-        if (answer !== null) {
-          surveyAnswers.push({ authorId, targetId: this.surveyTargets.get(authorId)!, question: qs[i]!, answer });
-        }
-      });
-    }
-    return { surveyAnswers };
+    return { surveyAnswers: this.surveyStories() };
   }
 }

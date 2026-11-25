@@ -122,6 +122,8 @@ function render() {
   $('#concurrency').value = String(s.concurrency);
   $('#timeoutSec').value = String(s.timeoutSec);
   $('#startupCheck').checked = s.startupCheck;
+  $('#enabled').checked = s.enabled !== false;
+  $('#offNote').hidden = s.enabled !== false;
   renderStats();
 }
 
@@ -173,6 +175,10 @@ document.addEventListener('change', async (e) => {
   if (el.id === 'concurrency') return save({ concurrency: Number(el.value) });
   if (el.id === 'timeoutSec') return save({ timeoutSec: Math.min(600, Math.max(20, Number(el.value) || 180)) });
   if (el.id === 'startupCheck') return save({ startupCheck: el.checked });
+  if (el.id === 'enabled') {
+    $('#offNote').hidden = el.checked;
+    return save({ enabled: el.checked });
+  }
 });
 
 document.addEventListener('click', async (e) => {

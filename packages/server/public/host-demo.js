@@ -14,7 +14,8 @@ function players(n, doneCount = 0) {
 function room(phase, extra = {}) {
   return {
     code: 'BRKT', phase, serverNow: Date.now(), deadline: null, hostConnected: true,
-    joinUrl: 'https://sunset-arena-party.trycloudflare.com/?room=BRKT', qrSrc: DEMO_QR, tournament: null, ...extra,
+    joinUrl: 'https://sunset-arena-party.trycloudflare.com/?room=BRKT', qrSrc: DEMO_QR, tournament: null,
+    spice: 'nolimits', surveyStatus: phase === 'survey' ? 'answering' : null, ...extra,
   };
 }
 
@@ -51,6 +52,7 @@ export const DEMOS = {
   lobby: () => room('lobby', { players: players(5) }),
   'lobby-empty': () => room('lobby', { players: players(1) }),
   create: () => room('create', { players: players(5, 2), deadline: Date.now() + 74000 }),
+  'survey-writing': () => room('survey', { players: players(5, 0), deadline: Date.now() + 15000, surveyStatus: 'writing', spice: 'pub' }),
   survey: () => room('survey', { players: players(5, 3), deadline: Date.now() + 8000 }),
   draft: () => room('draft', { players: players(5, 4), deadline: Date.now() + 33000 }),
   'fight-ready': () => tournament('waiting'),
