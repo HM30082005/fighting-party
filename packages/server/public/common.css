@@ -1,0 +1,23 @@
+:root { --bg: #14121c; --panel: #221f2e; --ink: #f4f1ff; --muted: #a49fbf; --accent: #ffcc33; --bad: #ff6b6b; --good: #5ee07a; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
+main { max-width: 960px; margin: 0 auto; padding: 16px; }
+h1, h2, h3 { margin: 0.4em 0; }
+.panel { background: var(--panel); border-radius: 12px; padding: 16px; margin: 12px 0; }
+.muted { color: var(--muted); }
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+button { font: inherit; font-weight: 700; border: 0; border-radius: 10px; padding: 12px 18px; min-height: 48px; background: var(--accent); color: #1a1500; cursor: pointer; }
+button.secondary { background: #3a3550; color: var(--ink); }
+button.danger { background: var(--bad); color: #fff; }
+button:disabled { opacity: 0.45; cursor: default; }
+input, textarea { font: inherit; width: 100%; padding: 12px; border-radius: 10px; border: 2px solid #3a3550; background: #15131f; color: var(--ink); }
+.error { color: var(--bad); min-height: 1.4em; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: #2e2a3e; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.off { opacity: 0.45; }
+.badge { font-size: 12px; padding: 2px 6px; border-radius: 6px; background: #3a3550; }
+.card { border: 2px solid #3a3550; border-radius: 12px; padding: 12px; cursor: pointer; }
+.card.picked { border-color: var(--accent); background: #2f2a14; }
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: 6px 8px; text-align: left; border-bottom: 1px solid #332f45; }
+.stage-note { font-size: 13px; color: var(--muted); text-align: center; margin-top: 24px; }

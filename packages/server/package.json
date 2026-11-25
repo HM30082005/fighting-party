@@ -1,0 +1,29 @@
+{
+  "name": "@fp/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts --no-tunnel --no-open",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@fastify/static": "^10.1.12",
+    "@fp/shared": "workspace:*",
+    "fastify": "^5.12.8",
+    "qrcode": "^1.5.4",
+    "socket.io": "^4.8.4",
+    "tsx": "^4.23.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6",
+    "socket.io-client": "^4.8.4",
+    "vitest": "^5.1.2"
+  },
+  "optionalDependencies": {
+    "cloudflared": "^0.7.3"
+  }
+}

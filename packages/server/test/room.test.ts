@@ -1,0 +1,130 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_TIMINGS, Room } from '../src/rooms/Room.ts';
+import { RoomManager, randomRoomCode } from '../src/rooms/RoomManager.ts';
+import { roundRobin, surveyLoop } from '../src/rooms/schedule.ts';
+
+const makeRoom = (onGameEnd = vi.fn()) =>
+  new Room('BCDF', { timings: DEFAULT_TIMINGS, random: Math.random, onChange: () => {}, onGameEnd });
+
+afterEach(() => vi.useRealTimers());
+
+describe('schedule', () => {
+  it('survey loop never assigns a player to themselves and covers everyone once', () => {
+    for (let n = 2; n <= 8; n++) {
+      const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+      const loop = surveyLoop(ids, Math.random);
+      expect([...loop.keys()].sort()).toEqual([...ids].sort());
+      expect(new Set(loop.values()).size).toBe(n);
+      for (const [a, t] of loop) expect(a).not.toBe(t);
+    }
+  });
+
+  it('round robin has everyone fight everyone exactly once', () => {
+    for (let n = 2; n <= 8; n++) {
+      const ids = Array.from({ length: n }, (_, i) => `p${i}`);
+      const pairs = roundRobin(ids);
+      expect(pairs.length).toBe((n * (n - 1)) / 2);
+      const keys = new Set(pairs.map(([a, b]) => [a, b].sort().join('-')));
+      expect(keys.size).toBe(pairs.length);
+    }
+  });
+});
+
+describe('room codes', () => {
+  it('are 4 consonants', () => {
+    for (let i = 0; i < 200; i++) expect(randomRoomCode()).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ]{4}$/);
+  });
+
+  it('manager deletes idle rooms', () => {
+    const m = new RoomManager({ timings: DEFAULT_TIMINGS, random: Math.random, onChange: () => {}, roomIdleMs: 1000 });
+    const r = m.create();
+    expect(m.sweep(r.lastActivity + 500)).toEqual([]);
+    expect(m.sweep(r.lastActivity + 2000)).toEqual([r.code]);
+    expect(m.get(r.code)).toBeUndefined();
+  });
+});
+
+describe('lobby', () => {
+  it('rejects duplicate names, more than 8 players and joins after start', () => {
+    const room = makeRoom();
+    room.addPlayer('Ana');
+    expect(() => room.addPlayer('ana')).toThrow(/already has that name/);
+    for (let i = 1; i < 8; i++) room.addPlayer(`P${i}`);
+    expect(() => room.addPlayer('Late')).toThrow(/full/);
+    const room2 = makeRoom();
+    room2.addPlayer('A');
+    expect(() => room2.start()).toThrow(/at least 2/);
+    room2.addPlayer('B');
+    room2.start();
+    expect(() => room2.addPlayer('C')).toThrow(/already started/);
+  });
+
+  it('gives every player a different colour and picks the first player as VIP', () => {
+    const room = makeRoom();
+    const a = room.addPlayer('A');
+    const b = room.addPlayer('B', a.color);
+    expect(b.color).not.toBe(a.color);
+    room.bindSocket(a.id, 's1');
+    room.bindSocket(b.id, 's2');
+    expect(room.vipId()).toBe(a.id);
+    room.unbindSocket(a.id, 's1');
+    expect(room.vipId()).toBe(b.id);
+  });
+
+  it('prunes lobby players who stay disconnected past the grace period', () => {
+    const room = makeRoom();
+    const a = room.addPlayer('A');
+    room.bindSocket(a.id, 's1');
+    room.unbindSocket(a.id, 's1');
+    expect(room.pruneDisconnected(Date.now() + 1000)).toBe(false);
+    expect(room.pruneDisconnected(Date.now() + DEFAULT_TIMINGS.lobbyDisconnectGraceMs + 1)).toBe(true);
+    expect(room.players.size).toBe(0);
+  });
+
+  it('ignores a stale socket closing after the player resumed on a new one', () => {
+    const room = makeRoom();
+    const a = room.addPlayer('A');
+    room.bindSocket(a.id, 'old');
+    room.bindSocket(a.id, 'new');
+    room.unbindSocket(a.id, 'old');
+    expect(room.players.get(a.id)!.connected).toBe(true);
+  });
+});
+
+describe('round flow with timeouts', () => {
+  it('fills in defaults and steps through every round on its own', () => {
+    vi.useFakeTimers();
+    const onEnd = vi.fn();
+    const room = makeRoom(onEnd);
+    ['A', 'B', 'C'].forEach((n) => room.addPlayer(n));
+    room.start();
+    const seen: string[] = [room.phase];
+    for (let i = 0; i < 1000 && room.phase !== 'results'; i++) {
+      vi.advanceTimersByTime(5_000);
+      if (seen.at(-1) !== room.phase) seen.push(room.phase);
+    }
+    expect(seen).toEqual(['create', 'survey', 'draft', 'tournament', 'results']);
+    expect(onEnd).toHaveBeenCalledOnce();
+    const standings = room.standings();
+    expect(standings.reduce((s, x) => s + x.wins, 0)).toBe(3);
+    expect(room.hostState().surveyAnswers.every((a) => a.answer === '(ran out of time)')).toBe(true);
+    room.restart();
+    expect(room.phase).toBe('lobby');
+    expect(room.players.size).toBe(3);
+  });
+
+  it('rejects bad submissions', () => {
+    const room = makeRoom();
+    const a = room.addPlayer('A');
+    room.addPlayer('B');
+    room.start();
+    expect(() => room.submit(a.id, { phase: 'draft', data: { picks: [0, 1, 2] } })).toThrow(/we are in create/);
+    room.skip(); // -> survey
+    room.skip(); // -> draft
+    expect(() => room.submit(a.id, { phase: 'draft', data: { picks: [0, 0, 1] } })).toThrow(/different/);
+    expect(() => room.submit(a.id, { phase: 'draft', data: { picks: [0, 1] } } as never)).toThrow();
+    room.submit(a.id, { phase: 'draft', data: { picks: [4, 1, 2] } });
+    expect(() => room.submit(a.id, { phase: 'draft', data: { picks: [0, 1, 2] } })).toThrow(/locked in/);
+    room.close();
+  });
+});

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#14121c" />
+  <title>Party Fighter</title>
+  <link rel="stylesheet" href="/common.css" />
+  <style>
+    main { max-width: 520px; }
+    .big { width: 100%; font-size: 20px; }
+    .top { display: flex; justify-content: space-between; align-items: center; }
+    .timer { font-weight: 800; font-size: 22px; }
+    label { display: block; margin: 12px 0 4px; color: var(--muted); }
+  </style>
+</head>
+<body>
+<main>
+  <div id="joinView" class="panel">
+    <h1>Party Fighter</h1>
+    <label for="room">Room code</label>
+    <input id="room" maxlength="4" autocapitalize="characters" autocomplete="off" placeholder="ABCD" style="text-transform:uppercase;font-size:28px;letter-spacing:6px" />
+    <label for="name">Your name</label>
+    <input id="name" maxlength="16" autocomplete="nickname" placeholder="Name" />
+    <div style="height:16px"></div>
+    <button id="join" class="big">Join</button>
+    <div class="error" id="joinError"></div>
+  </div>
+
+  <div id="gameView" hidden>
+    <div class="top panel">
+      <div><span class="dot" id="myDot"></span> <b id="myName"></b> <span class="muted" id="roomLabel"></span></div>
+      <div class="timer" id="timer"></div>
+    </div>
+    <div class="panel">
+      <h2 id="phase"></h2>
+      <div id="content"></div>
+      <div class="error" id="error"></div>
+    </div>
+    <div class="row"><button class="secondary" id="leave">Leave</button><span class="muted" id="conn"></span></div>
+  </div>
+  <p class="stage-note">Stage 1 test controller. The real phone screens arrive in stage 2.</p>
+</main>
+<script src="/socket.io/socket.io.js"></script>
+<script type="module">
+  import { $, esc, emit, noteServerTime, secondsLeft, PHASE_LABEL } from '/common.js';
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('room')) $('#room').value = params.get('room').toUpperCase();
+  $('#name').value = localStorage.getItem('fp-name') || '';
+
+  const socket = io();
+  let pub = null;
+  let me = null;
+  let draftPicks = new Set();
+
+  const session = () => JSON.parse(localStorage.getItem('fp-session') || 'null');
+  const saveSession = (s) => localStorage.setItem('fp-session', JSON.stringify(s));
+  const clearSession = () => localStorage.removeItem('fp-session');
+
+  // Rejoin automatically after a locked screen, a refresh or a dropped connection.
+  socket.on('connect', async () => {
+    $('#conn').textContent = '';
+    const s = session();
+    if (!s) return;
+    if (params.get('room') && params.get('room').toUpperCase() !== s.roomCode) return clearSession();
+    const res = await emit(socket, 'player:resume', s);
+    if (res.ok) showGame();
+    else { clearSession(); showJoin(res.error); }
+  });
+  socket.on('disconnect', () => ($('#conn').textContent = 'Reconnecting...'));
+
+  $('#join').onclick = async () => {
+    const name = $('#name').value.trim();
+    localStorage.setItem('fp-name', name);
+    const res = await emit(socket, 'player:join', { roomCode: $('#room').value.trim().toUpperCase(), name });
+    if (!res.ok) return ($('#joinError').textContent = res.error);
+    saveSession({ roomCode: res.roomCode, sessionToken: res.sessionToken });
+    showGame();
+  };
+  $('#leave').onclick = async () => {
+    await emit(socket, 'player:leave');
+    clearSession();
+    showJoin('');
+  };
+
+  function showGame() { $('#joinView').hidden = true; $('#gameView').hidden = false; }
+  function showJoin(msg) { $('#joinView').hidden = false; $('#gameView').hidden = true; $('#joinError').textContent = msg || ''; me = null; }
+
+  socket.on('room:state', (s) => { pub = s; noteServerTime(s.serverNow); render(); });
+  socket.on('player:private', (p) => {
+    if (!me || me.phase !== p.phase) draftPicks = new Set();
+    me = p;
+    render();
+  });
+  socket.on('session:replaced', () => showJoin('You opened the game somewhere else.'));
+  socket.on('player:kicked', () => { clearSession(); showJoin('The host removed you from the room.'); });
+  socket.on('room:closed', (why) => { clearSession(); showJoin(why); });
+
+  async function submit(phase, data) {
+    const res = await emit(socket, 'player:submit', { phase, data });
+    $('#error').textContent = res.ok ? '' : res.error;
+  }
+
+  const nameOf = (id) => pub?.players.find((p) => p.id === id)?.name ?? '?';
+
+  function render() {
+    if (!pub || !me) return;
+    const self = pub.players.find((p) => p.id === me.playerId);
+    $('#myName').textContent = me.name;
+    $('#myDot').style.background = self?.color ?? '#888';
+    $('#roomLabel').textContent = `· ${pub.code}`;
+    $('#phase').textContent = PHASE_LABEL[pub.phase];
+    const c = $('#content');
+    if (pub.phase !== 'survey') c.dataset.key = '';
+
+    switch (pub.phase) {
+      case 'lobby': {
+        const vip = self?.isVip;
+        c.innerHTML = `<p>${pub.players.length} player(s) in. ${vip ? 'You are the VIP: start when everyone is in.' : 'Waiting for the host to start...'}</p>
+          <p>${pub.players.map((p) => esc(p.name)).join(', ')}</p>
+          ${vip ? '<button id="vipStart" class="big">Everybody\'s in!</button>' : ''}`;
+        if (vip) $('#vipStart').onclick = async () => {
+          const res = await emit(socket, 'player:start');
+          $('#error').textContent = res.ok ? '' : res.error;
+        };
+        break;
+      }
+      case 'create':
+        c.innerHTML = me.create?.submitted
+          ? '<p>Fighter sent! Waiting for the others...</p>'
+          : `<p>Photo upload arrives in a later stage. For now, send a placeholder fighter.</p>
+             <button id="stubFighter" class="big">Send placeholder fighter</button>`;
+        if (!me.create?.submitted) $('#stubFighter').onclick = () => submit('create', { kind: 'stub' });
+        break;
+      case 'survey': {
+        const sv = me.survey;
+        const idx = sv.answers.findIndex((a) => a === null);
+        if (idx === -1) { c.dataset.key = ''; c.innerHTML = `<p>All done roasting ${esc(sv.targetName)}. Waiting for the others...</p>`; break; }
+        // Don't wipe what they're typing when someone else's progress updates.
+        if (c.dataset.key === `survey-${idx}`) return;
+        c.dataset.key = `survey-${idx}`;
+        c.innerHTML = `<p class="muted">About <b>${esc(sv.targetName)}</b> · question ${idx + 1} of ${sv.questions.length}</p>
+          <p><b>${esc(sv.questions[idx])}</b></p>
+          <textarea id="answer" rows="3" maxlength="280"></textarea>
+          <div style="height:8px"></div><button id="send" class="big">Send</button>`;
+        $('#send').onclick = () => submit('survey', { questionIndex: idx, answer: $('#answer').value });
+        break;
+      }
+      case 'draft': {
+        const d = me.draft;
+        if (d.picks) {
+          c.innerHTML = `<p>Locked in:</p>` + d.picks.map((i) => `<div class="card picked">${esc(d.cards[i].name)}</div>`).join('');
+          break;
+        }
+        c.innerHTML = `<p>Pick 3 of 5. You only see hints.</p>` + d.cards.map((card) => `
+          <div class="card ${draftPicks.has(card.id) ? 'picked' : ''}" data-card="${card.id}" style="margin:8px 0">
+            <b>${esc(card.name)}</b> <span class="badge">${esc(card.type)}</span> <span class="badge">${card.cooldown}s</span>
+            <div class="muted">${esc(card.hint)}</div>
+          </div>`).join('') + `<button id="lock" class="big" ${draftPicks.size === 3 ? '' : 'disabled'}>Lock in (${draftPicks.size}/3)</button>`;
+        c.querySelectorAll('[data-card]').forEach((el) => (el.onclick = () => {
+          const id = Number(el.dataset.card);
+          if (draftPicks.has(id)) draftPicks.delete(id);
+          else if (draftPicks.size < 3) draftPicks.add(id);
+          render();
+        }));
+        $('#lock').onclick = () => submit('draft', { picks: [...draftPicks] });
+        break;
+      }
+      case 'tournament': {
+        const t = pub.tournament;
+        const m = t.matches[t.currentIndex];
+        if (me.match) {
+          const st = m.status;
+          c.innerHTML = `<p>You vs <b>${esc(nameOf(me.match.opponentId))}</b></p>` + (
+            st === 'waiting' ? (me.match.ready ? '<p>Ready! Waiting for your opponent...</p>' : '<button id="ready" class="big">Ready to fight</button>')
+            : st === 'fighting' ? '<p>FIGHT! (placeholder: the real gamepad comes in stage 2 and 4)</p>'
+            : `<p>${m.winnerId === me.playerId ? 'You won!' : 'You lost.'}</p>`);
+          if (st === 'waiting' && !me.match.ready) $('#ready').onclick = () => submit('tournament', { ready: true });
+        } else {
+          c.innerHTML = m ? `<p>Now: ${esc(nameOf(m.a))} vs ${esc(nameOf(m.b))} (${m.status})</p>` : '';
+        }
+        c.innerHTML += standingsHtml(t);
+        break;
+      }
+      case 'results':
+        c.innerHTML = '<p>Final standings</p>' + standingsHtml(pub.tournament);
+        break;
+    }
+  }
+
+  function standingsHtml(t) {
+    if (!t) return '';
+    return '<table><tr><th>Player</th><th>W</th><th>L</th></tr>' + t.standings.map((s) =>
+      `<tr><td>${esc(nameOf(s.playerId))}</td><td>${s.wins}</td><td>${s.losses}</td></tr>`).join('') + '</table>';
+  }
+
+  setInterval(() => {
+    const left = pub && secondsLeft(pub.deadline);
+    $('#timer').textContent = left == null ? '' : `${left}s`;
+  }, 250);
+</script>
+</body>
+</html>

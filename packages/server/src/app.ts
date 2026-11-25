@@ -1,0 +1,345 @@
+import { networkInterfaces } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import fastifyStatic from '@fastify/static';
+import {
+  type ClientToServerEvents,
+  type ServerToClientEvents,
+  hostKickSchema,
+  hostResumeSchema,
+  playerJoinSchema,
+  playerResumeSchema,
+} from '@fp/shared';
+import Fastify from 'fastify';
+import QRCode from 'qrcode';
+import { Server, type Socket } from 'socket.io';
+import { DEFAULT_TIMINGS, GameError, type Room, type Timings } from './rooms/Room.ts';
+import { RoomManager } from './rooms/RoomManager.ts';
+import { Storage } from './storage.ts';
+
+export interface GameServerOptions {
+  port?: number;
+  host?: string;
+  dbPath?: string;
+  timings?: Partial<Timings>;
+  random?: () => number;
+  roomIdleMs?: number;
+  sweepEveryMs?: number;
+  logger?: boolean;
+}
+
+interface SocketData {
+  role?: 'host' | 'player';
+  roomCode?: string;
+  playerId?: string;
+}
+
+type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
+
+const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
+
+/** Best guess at the laptop's address on the home network, for friends on the same Wi-Fi. */
+export function lanAddress(): string | null {
+  for (const list of Object.values(networkInterfaces())) {
+    for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) return a.address;
+  }
+  return null;
+}
+
+/** Small token bucket per socket so one misbehaving phone can't flood the host. */
+function rateLimiter(perSecond: number, burst: number) {
+  let tokens = burst;
+  let last = Date.now();
+  return () => {
+    const now = Date.now();
+    tokens = Math.min(burst, tokens + ((now - last) / 1000) * perSecond);
+    last = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
+
+export async function createGameServer(options: GameServerOptions = {}) {
+  const timings: Timings = { ...DEFAULT_TIMINGS, ...options.timings };
+  const storage = new Storage(options.dbPath ?? ':memory:');
+  const app = Fastify({ logger: options.logger ?? false });
+
+  let publicBaseUrl = '';
+  const joinUrlFor = (code: string) => `${publicBaseUrl}/?room=${code}`;
+
+  // Coalesce many changes in one tick into a single broadcast per room.
+  const dirty = new Set<Room>();
+  let flushScheduled = false;
+  const markDirty = (room: Room) => {
+    dirty.add(room);
+    if (!flushScheduled) {
+      flushScheduled = true;
+      queueMicrotask(flush);
+    }
+  };
+
+  const manager = new RoomManager({
+    timings,
+    random: options.random ?? Math.random,
+    roomIdleMs: options.roomIdleMs ?? 30 * 60_000,
+    onChange: markDirty,
+    onGameEnd: (summary) => {
+      try {
+        storage.recordGame(summary);
+      } catch (e) {
+        app.log.error(e, 'Failed to record game');
+      }
+    },
+  });
+
+  await app.register(fastifyStatic, { root: PUBLIC_DIR, index: false });
+  app.get('/', (_req, reply) => reply.sendFile('play.html'));
+  app.get('/host', (_req, reply) => reply.sendFile('host.html'));
+  app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
+  app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
+    const room = manager.get(req.params.code);
+    if (!room) return reply.code(404).send('No such room');
+    const svg = await QRCode.toString(joinUrlFor(room.code), { type: 'svg', margin: 1 });
+    return reply.type('image/svg+xml').send(svg);
+  });
+
+  const io = new Server<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>(app.server, {
+    // Phones lock their screens; keep the session alive a bit longer than the default.
+    pingInterval: 10_000,
+    pingTimeout: 20_000,
+    connectionStateRecovery: { maxDisconnectionDuration: 2 * 60_000 },
+    maxHttpBufferSize: 1e6,
+  });
+
+  function flush() {
+    flushScheduled = false;
+    for (const room of dirty) {
+      if (room.isClosed) continue;
+      io.to(`room:${room.code}`).emit('room:state', room.publicState(joinUrlFor(room.code)));
+      for (const p of room.players.values()) {
+        const priv = room.privateState(p.id);
+        if (p.socketId && priv) io.to(p.socketId).emit('player:private', priv);
+      }
+      if (room.hostSocketId) io.to(room.hostSocketId).emit('host:private', room.hostState());
+    }
+    dirty.clear();
+  }
+
+  /** Wrap a handler so errors (including GameError) come back as { ok: false }. */
+  // Typed loosely on purpose: every input is validated with Zod inside the handler.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function handle(fn: (...args: any[]) => object | void): (...args: any[]) => void {
+    const allow = rateLimiter(20, 40);
+    return (...args: unknown[]) => {
+      const ack = args[args.length - 1];
+      const reply = typeof ack === 'function' ? (ack as (r: unknown) => void) : () => {};
+      if (!allow()) return reply({ ok: false, error: 'Slow down!' });
+      try {
+        const result = fn(...args.slice(0, -1));
+        reply({ ok: true, ...(result ?? {}) });
+      } catch (e) {
+        if (!(e instanceof GameError)) app.log.error(e);
+        const msg = e instanceof GameError ? e.message : 'Something went wrong on the host.';
+        reply({ ok: false, error: msg });
+      }
+    };
+  }
+
+  function requireRoom(socket: GameSocket): Room {
+    const room = socket.data.roomCode ? manager.get(socket.data.roomCode) : undefined;
+    if (!room || room.isClosed) throw new GameError('You are not in a room.');
+    return room;
+  }
+
+  function requireHost(socket: GameSocket): Room {
+    if (socket.data.role !== 'host') throw new GameError('Only the host can do that.');
+    return requireRoom(socket);
+  }
+
+  function attachHost(socket: GameSocket, room: Room) {
+    if (room.hostSocketId && room.hostSocketId !== socket.id) {
+      io.to(room.hostSocketId).emit('session:replaced');
+      io.sockets.sockets.get(room.hostSocketId)?.disconnect(true);
+    }
+    socket.data = { role: 'host', roomCode: room.code };
+    void socket.join(`room:${room.code}`);
+    room.setHostSocket(socket.id);
+  }
+
+  function attachPlayer(socket: GameSocket, room: Room, playerId: string) {
+    const p = room.players.get(playerId)!;
+    if (p.socketId && p.socketId !== socket.id) {
+      // Same player opened the game on another tab/phone: newest wins.
+      io.to(p.socketId).emit('session:replaced');
+      io.sockets.sockets.get(p.socketId)?.disconnect(true);
+    }
+    socket.data = { role: 'player', roomCode: room.code, playerId };
+    void socket.join(`room:${room.code}`);
+    room.bindSocket(playerId, socket.id);
+  }
+
+  function parse<T>(schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false; error: { issues: { message: string }[] } } }, v: unknown): T {
+    const r = schema.safeParse(v);
+    if (!r.success) throw new GameError(r.error.issues[0]?.message ?? 'Invalid input.');
+    return r.data;
+  }
+
+  io.on('connection', (socket: GameSocket) => {
+    if (socket.recovered && socket.data.roomCode) {
+      // Socket.IO restored the session after a short drop; re-mark as connected.
+      const room = manager.get(socket.data.roomCode);
+      if (room && socket.data.role === 'host') room.setHostSocket(socket.id);
+      if (room && socket.data.role === 'player' && socket.data.playerId) room.bindSocket(socket.data.playerId, socket.id);
+    }
+
+    socket.on('time:ping', (_clientNow, ack) => typeof ack === 'function' && ack(Date.now()));
+
+    // ---------------- host ----------------
+    socket.on(
+      'host:create',
+      handle(() => {
+        const room = manager.create();
+        attachHost(socket, room);
+        return { roomCode: room.code, hostToken: room.hostToken };
+      }),
+    );
+
+    socket.on(
+      'host:resume',
+      handle((input: unknown) => {
+        const { roomCode, hostToken } = parse(hostResumeSchema, input);
+        const room = manager.get(roomCode);
+        if (!room || room.hostToken !== hostToken) throw new GameError('That room no longer exists.');
+        attachHost(socket, room);
+        return { roomCode: room.code, hostToken: room.hostToken };
+      }),
+    );
+
+    socket.on('host:start', handle(() => void requireHost(socket).start()));
+    socket.on('host:skip', handle(() => void requireHost(socket).skip()));
+    socket.on('host:restart', handle(() => void requireHost(socket).restart()));
+    socket.on(
+      'host:kick',
+      handle((input: unknown) => {
+        const room = requireHost(socket);
+        const { playerId } = parse(hostKickSchema, input);
+        const sid = room.players.get(playerId)?.socketId;
+        room.removePlayer(playerId);
+        if (sid) {
+          io.to(sid).emit('player:kicked');
+          io.sockets.sockets.get(sid)?.leave(`room:${room.code}`);
+        }
+      }),
+    );
+    socket.on(
+      'host:close',
+      handle(() => {
+        const room = requireHost(socket);
+        io.to(`room:${room.code}`).emit('room:closed', 'The host closed the room.');
+        io.in(`room:${room.code}`).socketsLeave(`room:${room.code}`);
+        manager.delete(room.code);
+      }),
+    );
+
+    // ---------------- players ----------------
+    socket.on(
+      'player:join',
+      handle((input: unknown) => {
+        const { roomCode, name, color } = parse(playerJoinSchema, input);
+        const room = manager.get(roomCode);
+        if (!room) throw new GameError(`No room with code ${roomCode}. Check the big screen!`);
+        const player = room.addPlayer(name, color);
+        attachPlayer(socket, room, player.id);
+        return { playerId: player.id, sessionToken: player.sessionToken, roomCode: room.code };
+      }),
+    );
+
+    socket.on(
+      'player:resume',
+      handle((input: unknown) => {
+        const { roomCode, sessionToken } = parse(playerResumeSchema, input);
+        const room = manager.get(roomCode);
+        const player = room?.findBySession(sessionToken);
+        if (!room || !player) throw new GameError('Your old session has ended. Join again!');
+        attachPlayer(socket, room, player.id);
+        return { playerId: player.id, sessionToken: player.sessionToken, roomCode: room.code };
+      }),
+    );
+
+    socket.on(
+      'player:start',
+      handle(() => {
+        const room = requireRoom(socket);
+        if (socket.data.role !== 'player' || room.vipId() !== socket.data.playerId) {
+          throw new GameError('Only the VIP (first player) can start from their phone.');
+        }
+        room.start();
+      }),
+    );
+
+    socket.on(
+      'player:submit',
+      handle((input: unknown) => {
+        const room = requireRoom(socket);
+        if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
+        room.submit(socket.data.playerId, input as never);
+      }),
+    );
+
+    socket.on(
+      'player:leave',
+      handle(() => {
+        const room = requireRoom(socket);
+        const id = socket.data.playerId;
+        if (!id) throw new GameError('Join the room first.');
+        if (room.phase === 'lobby') room.removePlayer(id);
+        else room.unbindSocket(id, socket.id);
+        void socket.leave(`room:${room.code}`);
+        socket.data = {};
+      }),
+    );
+
+    socket.on('disconnect', () => {
+      const { roomCode, role, playerId } = socket.data;
+      const room = roomCode ? manager.get(roomCode) : undefined;
+      if (!room) return;
+      if (role === 'host' && room.hostSocketId === socket.id) room.setHostSocket(null);
+      if (role === 'player' && playerId) room.unbindSocket(playerId, socket.id);
+    });
+  });
+
+  const sweeper = setInterval(() => manager.sweep(), options.sweepEveryMs ?? 10_000);
+  sweeper.unref();
+
+  await app.listen({ port: options.port ?? 3030, host: options.host ?? '0.0.0.0' });
+  const address = app.server.address();
+  const port = typeof address === 'object' && address ? address.port : (options.port ?? 3030);
+  const localUrl = `http://localhost:${port}`;
+  publicBaseUrl = localUrl;
+
+  return {
+    app,
+    io,
+    manager,
+    storage,
+    port,
+    localUrl,
+    /** Change the address shown in join links and QR codes (e.g. once the tunnel is up). */
+    setPublicUrl(url: string) {
+      publicBaseUrl = url.replace(/\/$/, '');
+      for (const room of manager.all()) markDirty(room);
+    },
+    get publicUrl() {
+      return publicBaseUrl;
+    },
+    async close() {
+      clearInterval(sweeper);
+      for (const room of manager.all()) manager.delete(room.code);
+      await new Promise<void>((r) => io.close(() => r()));
+      await app.close().catch(() => {});
+      storage.close();
+    },
+  };
+}
+
+export type GameServer = Awaited<ReturnType<typeof createGameServer>>;
