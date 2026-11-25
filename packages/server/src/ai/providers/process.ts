@@ -121,15 +121,22 @@ export async function withTempDir<T>(fn: (dir: string) => Promise<T>): Promise<T
   }
 }
 
-/** Last few lines of a CLI's error output, for messages on the settings screen. */
+/**
+ * The useful part of a CLI's error output, for the settings screen. Codex echoes the whole prompt
+ * before failing, so lines that look like errors are picked first; otherwise the last few lines.
+ */
 export function tail(text: string, lines = 6): string {
-  return text.trim().split('\n').slice(-lines).join('\n').slice(0, 1200);
+  const all = text.trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  const errors = all.filter((l) => /(error|not supported|failed|denied|invalid|expired|limit|unauthori[sz]ed|not logged|login)/i.test(l));
+  const pick = (errors.length ? errors : all).slice(-lines).join('\n');
+  return pick.length > 1200 ? `…${pick.slice(-1200)}` : pick;
 }
 
 /** Sorts a CLI's error text into a ProviderError kind. */
-export function classifyCliError(text: string): 'auth' | 'limit' | 'failed' {
+export function classifyCliError(text: string): 'auth' | 'limit' | 'config' | 'failed' {
   const t = text.toLowerCase();
-  if (/(not logged in|please log ?in|\/login|invalid api key|unauthori[sz]ed|authentication|401|sign in|not authenticated|credentials)/.test(t)) return 'auth';
+  if (/(model_not_found|model is not supported|unknown model|does not exist or you do not have access)/.test(t)) return 'config';
+  if (/(not logged in|please log ?in|\/login|invalid api key|unauthori[sz]ed|authenticat|oauth|session expired|401|sign in|not authenticated|credentials)/.test(t)) return 'auth';
   if (/(usage limit|rate limit|limit reached|quota|429|too many requests|overloaded|out of credits|5-hour limit|weekly limit)/.test(t)) return 'limit';
   return 'failed';
 }

@@ -19,6 +19,7 @@ export interface ClaudeCliConfig {
 }
 
 const LABEL = 'Claude Code';
+const LOGIN_HINT = 'Fix: open Terminal, run `claude auth login` and sign in with your Claude account.';
 const DROP_ENV = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX'];
 
 export function claudeCliArgs(req: ProviderRequest, cfg: ClaudeCliConfig): string[] {
@@ -65,7 +66,8 @@ export function parseClaudeStream(stdout: string): ProviderAnswer {
   if (!result) throw new ProviderError('failed', `${LABEL} finished without an answer.`, tail(stdout));
   const text = typeof result.result === 'string' ? result.result : '';
   if (result.is_error === true) {
-    throw new ProviderError(classifyCliError(text + ' ' + String(result.subtype ?? '')), `${LABEL} said: ${text.slice(0, 300) || String(result.subtype)}`);
+    const kind = classifyCliError(text + ' ' + String(result.subtype ?? ''));
+    throw new ProviderError(kind, `${LABEL} said: ${text.slice(0, 300) || String(result.subtype)}${kind === 'auth' ? ` ${LOGIN_HINT}` : ''}`);
   }
   return { json: result.structured_output ?? undefined, text, model };
 }
@@ -80,7 +82,12 @@ export class ClaudeCliProvider implements AIProvider {
     try {
       const r = await runProcess({ command: path, args: ['--version'], timeoutMs: 15_000, label: LABEL });
       const v = r.stdout.trim().split('\n')[0] ?? '';
-      return { ready: r.code === 0, detail: v || tail(r.stderr, 2), path };
+      if (r.code !== 0) return { ready: false, detail: v || tail(r.stderr, 2), path };
+      // `claude auth status` prints JSON with loggedIn; older versions without it are left alone.
+      const auth = await runProcess({ command: path, args: ['auth', 'status'], timeoutMs: 15_000, label: LABEL, dropEnv: DROP_ENV }).catch(() => null);
+      const loggedIn = auth ? /"loggedIn"\s*:\s*(true|false)/.exec(auth.stdout)?.[1] : undefined;
+      if (loggedIn === 'false') return { ready: false, detail: `${v} · not logged in. Run \`claude auth login\` in Terminal.`, path };
+      return { ready: true, detail: v, path };
     } catch (e) {
       return { ready: false, detail: (e as Error).message, path };
     }
@@ -102,8 +109,9 @@ export class ClaudeCliProvider implements AIProvider {
       });
       // A result line explains most failures (limits, login), so read it before the exit code.
       if (r.stdout.includes('"type":"result"')) return parseClaudeStream(r.stdout);
-      const why = tail(r.stderr || r.stdout);
-      throw new ProviderError(classifyCliError(why), `${LABEL} failed (exit ${r.code}).`, why);
+      const why = tail(`${r.stderr}\n${r.stdout}`);
+      const kind = classifyCliError(why);
+      throw new ProviderError(kind, `${LABEL} failed (exit ${r.code}).${kind === 'auth' ? ` ${LOGIN_HINT}` : ''}`, why);
     });
   }
 }

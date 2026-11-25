@@ -38,7 +38,11 @@ export class CodexCliProvider implements AIProvider {
     if (!path) return { ready: false, detail: 'Not installed. Install Codex, then run `codex` once in Terminal and sign in with ChatGPT.' };
     try {
       const r = await runProcess({ command: path, args: ['--version'], timeoutMs: 15_000, label: LABEL });
-      return { ready: r.code === 0, detail: r.stdout.trim().split('\n')[0] || tail(r.stderr, 2), path };
+      const v = r.stdout.trim().split('\n')[0] || tail(r.stderr, 2);
+      if (r.code !== 0) return { ready: false, detail: v, path };
+      const login = await runProcess({ command: path, args: ['login', 'status'], timeoutMs: 15_000, label: LABEL, dropEnv: ['OPENAI_API_KEY', 'CODEX_API_KEY'] }).catch(() => null);
+      if (login && /not logged in/i.test(login.stdout + login.stderr)) return { ready: false, detail: `${v} · not signed in. Run \`codex login\` in Terminal.`, path };
+      return { ready: true, detail: v, path };
     } catch (e) {
       return { ready: false, detail: (e as Error).message, path };
     }
@@ -68,8 +72,15 @@ export class CodexCliProvider implements AIProvider {
       });
       const text = await readFile(out, 'utf8').catch(() => '');
       if (r.code === 0 && text.trim()) return { text };
-      const why = tail(r.stderr || r.stdout);
-      throw new ProviderError(classifyCliError(why), `${LABEL} failed (exit ${r.code}).`, why);
+      const why = tail(`${r.stderr}\n${r.stdout}`);
+      const kind = classifyCliError(why);
+      const hint =
+        kind === 'config'
+          ? ' Fix: type a model your ChatGPT plan offers into "Model" in AI settings (it overrides ~/.codex/config.toml), or remove the model line there.'
+          : kind === 'auth'
+            ? ' Fix: open Terminal, run `codex login` and sign in with ChatGPT.'
+            : '';
+      throw new ProviderError(kind, `${LABEL} failed (exit ${r.code}).${hint}`, why);
     });
   }
 }

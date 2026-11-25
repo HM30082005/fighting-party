@@ -10,6 +10,7 @@ import { checkLock, listPrompts, loadPrompt, renderPrompt } from '../src/ai/prom
 import { ClaudeCliProvider } from '../src/ai/providers/claudeCli.ts';
 import { CodexCliProvider } from '../src/ai/providers/codexCli.ts';
 import { FakeProvider } from '../src/ai/providers/fake.ts';
+import { classifyCliError, tail } from '../src/ai/providers/process.ts';
 import { checkAiTask, characterSheetSchema, describePhotoTask, figureImage, visionCheckTask } from '../src/ai/tasks.ts';
 import { shapeImage } from '../src/ai/testImages.ts';
 import { AIError, ProviderError, type AITask, type ProviderRequest } from '../src/ai/types.ts';
@@ -177,6 +178,16 @@ const req = (extra: Partial<ProviderRequest> = {}): ProviderRequest => ({
   timeoutMs: 10_000,
   taskName: 'unit',
   ...extra,
+});
+
+describe('CLI error text', () => {
+  it('finds the real reason under an echoed prompt and sorts it', () => {
+    const out = ['user', 'You are the AI behind a party fighting game...', ...Array(40).fill('prompt line'), "ERROR: The 'gpt-x' model is not supported when using Codex with a ChatGPT account.", 'tokens used: 0'].join('\n');
+    expect(tail(out)).toContain('model is not supported');
+    expect(classifyCliError(tail(out))).toBe('config');
+    expect(classifyCliError('Failed to authenticate: OAuth session expired and could not be refreshed')).toBe('auth');
+    expect(classifyCliError("You've hit your usage limit")).toBe('limit');
+  });
 });
 
 describe('Claude Code CLI provider', () => {
