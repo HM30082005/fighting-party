@@ -3,6 +3,9 @@
  * Everything that crosses the socket is typed here so all three sides agree.
  */
 import { z } from 'zod';
+import type { FighterLook } from './look.ts';
+
+export * from './look.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -105,11 +108,27 @@ export type ViewerWatchInput = z.input<typeof viewerWatchSchema>;
 
 export const hostKickSchema = z.object({ playerId: z.string().min(1).max(64) });
 
-/** Round 1 (stub). Later stages add photo upload or a saved preset. */
-export const createSubmissionSchema = z.object({
-  kind: z.literal('stub'),
-  label: z.string().trim().max(40).optional(),
-});
+/** Biggest photo a phone may send in round 1 (the phone shrinks it to about 150 KB first). */
+export const PHOTO_MAX_CHARS = 2_000_000;
+
+/**
+ * Round 1: a photo to turn into a fighter, or a random fighter ('stub' is the old name for random).
+ * A photo can be sent again (a new try) until the round ends.
+ */
+export const createSubmissionSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('photo'),
+    image: z
+      .string()
+      .max(PHOTO_MAX_CHARS, 'That photo is too big.')
+      .regex(/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/, 'That is not a photo.'),
+  }),
+  z.object({ kind: z.literal('random') }),
+  /** Same fighter as last game. */
+  z.object({ kind: z.literal('keep') }),
+  z.object({ kind: z.literal('stub'), label: z.string().trim().max(40).optional() }),
+]);
+export type CreateSubmission = z.infer<typeof createSubmissionSchema>;
 
 /** Round 2: one answer per call, about the assigned friend. */
 export const surveySubmissionSchema = z.object({
@@ -160,6 +179,8 @@ export interface PublicPlayer {
   isVip: boolean;
   /** Has finished what the current round asks of them. */
   done: boolean;
+  /** Their fighter (stage 6), null until made. Every screen draws the fighter from this. */
+  look: FighterLook | null;
 }
 
 export type MatchStatus = 'waiting' | 'fighting' | 'done';
@@ -300,12 +321,27 @@ export interface FightFrame {
   serverNow: number;
 }
 
+/**
+ * Round 1 on your phone. idle = nothing sent yet; working = the AI is drawing your fighter;
+ * ready = done (look is in your PublicPlayer); rejected = the AI could not use the photo (try another).
+ */
+export interface CreateView {
+  submitted: boolean;
+  status: 'idle' | 'working' | 'ready' | 'rejected';
+  /** A friendly line for the phone: progress, or why a photo was not used. */
+  message: string;
+  /** What the AI saw, e.g. "a person in a red hoodie" (empty for random fighters). */
+  subject: string;
+  /** The playful one-liner from the photo. */
+  vibe: string;
+}
+
 /** What only one player sees. */
 export interface PrivateState {
   playerId: string;
   name: string;
   phase: Phase;
-  create: { submitted: boolean } | null;
+  create: CreateView | null;
   survey: {
     targetId: string;
     targetName: string;

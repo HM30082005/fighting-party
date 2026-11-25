@@ -4,9 +4,10 @@ A private Jackbox-style party fighting game. The host's laptop runs the game and
 big screen (stream it on Discord); everyone else plays from their phone by opening a link.
 
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
-**stage 4 (fighting core)** and **stage 5 (AI layer)**. Rounds still use placeholder content (no AI yet) and everyone shares one
-placeholder fighter body, but fights are real: walking, jumping, punches, kicks, blocks and a fireball
-stand-in for abilities, simulated on the server and drawn live on the big screen.
+**stage 4 (fighting core)**, **stage 5 (AI layer)** and **stage 6 (fighters from photos)**. Round 1 turns each
+player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real fights
+(simulated on the server, drawn live on the big screen). Rounds 2 and 3 still use placeholder content and
+abilities are a fireball stand-in until stages 7 to 9.
 
 ## Run it
 
@@ -27,7 +28,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 60 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # 80 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -44,6 +45,48 @@ so two normal tabs of the same browser count as the same player).
 official `cloudflared` binary once (or uses one already installed, e.g. `brew install cloudflared`).
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
+
+## Fighters from photos (stage 6)
+
+Round 1: each player takes or uploads a photo on their phone (anything with arms and legs works). The phone
+shrinks it to about 150 KB and sends it to the host. Two AI steps turn it into a fighter (LLMs only, the AI never
+makes an image):
+
+1. **describe-photo** writes a character sheet: body type, skin, hair, clothes and colours, accessories, the one
+   signature feature friends would recognise, and a playful one-liner.
+2. **dress-fighter** picks parts from the library below and draws two small pixel pieces with drawing commands
+   (`px`, `rect`, `line`, `outline`, `mirror`): an 8x8 chest print and a 16x16 signature item (held in the hand,
+   on the head or on the back: a guitar, a camera, a party hat, wings...).
+
+The game then draws the fighter itself from that "look", so **every move of the fighting core animates for every
+fighter**: idle, walk, crouch, jump, block, punch, kick, back kick, low kick, air punch and kick, ability cast,
+hit, knocked down, KO and the win pose. The phone shows your fighter playing through its moves.
+
+- Takes 15 to 40 seconds per photo with Claude Code (several players at once share the 3 AI slots).
+- No one in the photo: the phone says why and asks for another. The AI fails: the sheet is mapped onto the parts
+  by keywords. The AI is off or down: a random fighter in your colour. **Surprise me** gives a random one,
+  **Keep my fighter from last game** reuses yours.
+- Not you? Send another photo any time during round 1. When everyone is ready, the round waits 6 seconds so the
+  last fighter gets seen, then moves on. Time's up: anyone without a fighter gets a random one.
+- Photos are never saved. Only the AI's text answers are cached in `data/ai-cache/`.
+- Preview: `/host?demo` (lobby, podium and `?demo=fight`) uses sample fighters made by the real pipeline.
+
+**Style guide** (all in code, `packages/shared/src/look.ts` and `packages/server/public/theme/fighter.js`):
+
+| | |
+| --- | --- |
+| Size | 48x64 art pixels, side view, drawn 4x on the big screen; 1 px dark outline (#1e1020) around every shape |
+| Palette | 32 locked colours (6 skin tones, 10 neutrals and hair colours, 16 colours). The AI can only use these ids; shading is derived (back limbs 80%, shadows 72-78%) |
+| Base bodies | slim, average, broad, round (belly), each can be tall; same skeleton and poses for all |
+| Hair | bald, buzz, short, spiky, curly, afro, long, ponytail, bun, bob, mohawk, side part |
+| Headwear | cap, backwards cap, beanie, hood, brim hat, headband, bandana, crown, helmet, animal ears |
+| Face | stubble, moustache, beard, long beard; glasses, sunglasses |
+| Clothes | top: none, T-shirt, long sleeve, tank, hoodie, jacket, suit, dress, jersey (plus a trim colour); bottom: trousers, jeans, shorts, skirt, leggings, none; shoes: trainers, boots, sandals, barefoot, smart |
+| Extras (up to 3) | cape, scarf, chain, backpack, belt, gloves, tie, headphones, wristbands, tail, earrings, mask |
+| AI drawings | chest print 8x8, signature item 16x16 (hand, head or back), at least 12 pixels or it's dropped |
+
+To add a part: add it to the list in `look.ts`, draw it in `fighter.js`, then write `dress-fighter.v2.md` naming it
+(prompts are locked) and run `pnpm ai:golden --prompt dress-fighter` and `pnpm ai:lock`.
 
 ## The AI layer (stage 5)
 
@@ -71,7 +114,7 @@ The game asks an AI (text and photos in, JSON out; never an image-generation mod
 - The CLIs run with no tools, no MCP servers, no saved session, in an empty temp folder, and without
   `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` in their environment, so they only answer and never bill an API key.
 - The settings API only answers this computer (http://localhost), never the tunnel or the Wi-Fi.
-- **Prompts are locked files** in `packages/server/prompts/` (`check-ai`, `vision-check`, `describe-photo` so far).
+- **Prompts are locked files** in `packages/server/prompts/` (`check-ai`, `vision-check`, `describe-photo`, `dress-fighter` so far).
   Never edit one: copy it to the next version (`describe-photo.v2.md`), run `pnpm ai:golden --prompt describe-photo`,
   then `pnpm ai:lock`. A test fails if a locked prompt changes. Put your own test photos in
   `packages/server/data/golden-photos/` (not committed) to add them to the photo golden set.
@@ -116,8 +159,8 @@ pixel fighters in each player's colour (stand-ins until stage 6 draws the real o
 Plain HTML/CSS/JS modules in `packages/controller/public` (no build step), served at `/`.
 
 - **Join**: room code (pre-filled from the link or QR), name, colour (taken colours greyed out).
-- **Round screens**: lobby with VIP start; create (take/upload a photo, preview only for now, then a
-  placeholder pixel fighter); roast survey (one question per screen, timer, "Make something up",
+- **Round screens**: lobby with VIP start; create (take/upload a photo, then watch your fighter
+  play through its moves; see stage 6); roast survey (one question per screen, timer, "Make something up",
   typing survives a lock or reload); blind draft (5 cards, tap 3, lock in); between fights
   (live match, next opponent, emoji reactions to the big screen, your abilities); results.
 - **Fight gamepad** (landscape): D-pad on the left (slide between directions, diagonals press both);
@@ -148,6 +191,9 @@ Plain HTML/CSS/JS modules in `packages/controller/public` (no build step), serve
 | Fight simulation, lag evening-out (stage 4) | `packages/server/src/fight/` |
 | Live fight drawing, placeholder fighter (stage 4) | `packages/server/public/fight-view.js`, `theme/fighter.js` |
 | Shared look: background, fonts, buttons, pixel figures | `packages/server/public/theme/` |
+| Fighter looks: palette, parts library, drawing commands (stage 6) | `packages/shared/src/look.ts` |
+| Photo → fighter pipeline, sheet mapping, random fighters (stage 6) | `packages/server/src/fighters/` |
+| Fighter renderer, every pose for every look (stage 6) | `packages/server/public/theme/fighter.js` |
 | AI layer: providers, validation, retries, cache, settings API (stage 5) | `packages/server/src/ai/`, `public/settings.*` |
 | Locked prompts and their golden sets (stage 5) | `packages/server/prompts/` |
 

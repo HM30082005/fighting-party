@@ -7,6 +7,9 @@ import {
   MIN_PLAYERS,
   PLAYER_COLORS,
   type HostState,
+  type CreateSubmission,
+  type CreateView,
+  type FighterLook,
   type FightButton,
   type FightFrame,
   type FightView,
@@ -26,6 +29,8 @@ import {
 import { roundRobin, surveyLoop } from './schedule.ts';
 import { FightSim, TICK_MS, type SimHit } from '../fight/FightSim.ts';
 import { LagTracker } from '../fight/lag.ts';
+import { photoFromDataUrl, type FighterMakerFn } from '../fighters/FighterMaker.ts';
+import { randomLook } from '../fighters/looks.ts';
 import {
   STUB_SURVEY_QUESTIONS,
   SURVEY_QUESTIONS_PER_PLAYER,
@@ -37,6 +42,8 @@ export class GameError extends Error {}
 
 export interface Timings {
   createMs: number;
+  /** Once everyone's fighter is ready, a short pause so the last one gets seen before round 2. */
+  createRevealMs: number;
   surveyPerQuestionMs: number;
   draftMs: number;
   /** How long fighters get to press Ready before a match starts anyway. */
@@ -52,6 +59,7 @@ export interface Timings {
 
 export const DEFAULT_TIMINGS: Timings = {
   createMs: 180_000,
+  createRevealMs: 6_000,
   surveyPerQuestionMs: 60_000,
   draftMs: 90_000,
   matchReadyMs: 30_000,
@@ -70,6 +78,8 @@ export interface Player {
   connected: boolean;
   socketId: string | null;
   disconnectedAt: number | null;
+  /** Their fighter (stage 6). Kept between games so "Keep my fighter" works. */
+  look: FighterLook | null;
 }
 
 interface Match {
@@ -99,6 +109,9 @@ export interface RoomOptions {
   onHit?: (hit: FightHit) => void;
   /** A new frame of the current fight for the big screen (30 per second). */
   onFrame?: (frame: FightFrame) => void;
+  /** Turns a round 1 photo into a fighter (stage 6). Without it photos give random fighters. */
+  makeFighter?: FighterMakerFn;
+  log?: (msg: string) => void;
 }
 
 export interface FightHit {
@@ -137,6 +150,11 @@ export class Room {
 
   // Round data, reset for every game.
   private createDone = new Set<string>();
+  /** Round 1 progress per player, for their phone. */
+  private createViews = new Map<string, CreateView>();
+  /** Bumped for every photo, so a late answer for an old photo (or an old game) is ignored. */
+  private createJobs = new Map<string, number>();
+  private jobCounter = 0;
   private surveyTargets = new Map<string, string>();
   private surveyQuestions = new Map<string, string[]>();
   private surveyAnswers = new Map<string, (string | null)[]>();
@@ -186,6 +204,7 @@ export class Room {
       connected: false,
       socketId: null,
       disconnectedAt: null,
+      look: null,
     };
     this.players.set(player.id, player);
     this.touch();
@@ -306,7 +325,7 @@ export class Room {
 
     switch (input.phase) {
       case 'create':
-        this.createDone.add(playerId);
+        this.submitCreate(player, input.data);
         break;
       case 'survey': {
         const answers = this.surveyAnswers.get(playerId)!;
@@ -334,7 +353,93 @@ export class Room {
       }
     }
     this.touch();
-    if (this.phase !== 'tournament' && this.everyoneDone()) this.finishPhase();
+    if (this.phase === 'create') this.maybeFinishCreate();
+    else if (this.phase !== 'tournament' && this.everyoneDone()) this.finishPhase();
+  }
+
+  // -------------------------------------------------------------------------
+  // Round 1: fighters from photos (stage 6)
+  // -------------------------------------------------------------------------
+
+  private submitCreate(player: Player, data: CreateSubmission): void {
+    const id = player.id;
+    const view = this.createViews.get(id);
+    if (data.kind === 'keep') {
+      if (!player.look) throw new GameError("You don't have a fighter to keep yet.");
+      this.createJobs.delete(id);
+      this.setCreateView(id, { status: 'ready', message: 'Same fighter as last game.', subject: view?.subject ?? '', vibe: view?.vibe ?? '' });
+      this.createDone.add(id);
+      return;
+    }
+    if (data.kind === 'random' || data.kind === 'stub') {
+      this.createJobs.delete(id);
+      player.look = randomLook(id + ':' + Date.now() + ':' + this.opts.random(), player.color);
+      this.setCreateView(id, { status: 'ready', message: 'A mystery fighter it is!', subject: '', vibe: '' });
+      this.createDone.add(id);
+      return;
+    }
+    if (view?.status === 'working') throw new GameError('Still drawing your last photo. Hang on!');
+    let photo;
+    try {
+      photo = photoFromDataUrl(data.image);
+    } catch {
+      throw new GameError('That is not a photo.');
+    }
+    const maker = this.opts.makeFighter;
+    if (!maker) {
+      player.look = randomLook(id + ':' + Date.now(), player.color);
+      this.setCreateView(id, { status: 'ready', message: 'The AI is switched off, so you got a mystery fighter.', subject: '', vibe: '' });
+      this.createDone.add(id);
+      return;
+    }
+    const job = ++this.jobCounter;
+    this.createJobs.set(id, job);
+    this.createDone.delete(id);
+    this.setCreateView(id, { status: 'working', message: 'Sending your photo to the AI…', subject: '', vibe: '' });
+    const current = () => !this.closed && this.createJobs.get(id) === job && this.players.has(id);
+    const progress = (message: string) => {
+      if (!current() || this.phase !== 'create') return;
+      this.setCreateView(id, { ...this.createViews.get(id)!, message });
+      this.touch();
+    };
+    maker({ photo, playerName: player.name, seed: id + ':' + job, color: player.color }, progress)
+      .catch((e: Error): Awaited<ReturnType<FighterMakerFn>> => {
+        this.opts.log?.(`Fighter for ${player.name} failed: ${e.message}`);
+        return { ok: true, look: randomLook(id + ':' + job, player.color), subject: '', vibe: 'Something went wrong, so you got a mystery fighter.', source: 'random' };
+      })
+      .then((res) => {
+        if (!current()) return;
+        this.createJobs.delete(id);
+        if (!res.ok) {
+          this.setCreateView(id, { status: 'rejected', message: res.reason, subject: '', vibe: '' });
+        } else {
+          player.look = res.look;
+          this.setCreateView(id, { status: 'ready', message: res.source === 'ai' ? 'Your fighter is ready!' : res.vibe, subject: res.subject, vibe: res.vibe });
+          if (this.phase === 'create') this.createDone.add(id);
+        }
+        this.touch();
+        if (this.phase === 'create') this.maybeFinishCreate();
+      });
+  }
+
+  /** Everyone has a fighter: show them off for a moment, then on to round 2. */
+  private maybeFinishCreate(): void {
+    if (!this.everyoneDone()) return;
+    const reveal = this.opts.timings.createRevealMs;
+    if (reveal <= 0) return this.finishPhase();
+    if (this.deadline === null || this.deadline - Date.now() > reveal) {
+      this.setDeadline(reveal);
+      this.touch();
+    }
+  }
+
+  private setCreateView(id: string, v: Omit<CreateView, 'submitted'>): void {
+    this.createViews.set(id, { submitted: false, ...v });
+  }
+
+  private createView(id: string): CreateView {
+    const v = this.createViews.get(id) ?? { submitted: false, status: 'idle', message: '', subject: '', vibe: '' };
+    return { ...v, submitted: this.createDone.has(id) };
   }
 
   /**
@@ -408,6 +513,8 @@ export class Room {
     switch (phase) {
       case 'create':
         this.createDone.clear();
+        this.createViews.clear();
+        this.createJobs.clear();
         this.setDeadline(t.createMs);
         break;
       case 'survey':
@@ -460,6 +567,16 @@ export class Room {
   /** End the current round: fill in anything missing with defaults, then move on. */
   private finishPhase(): void {
     switch (this.phase) {
+      case 'create':
+        // Time's up: anyone without a fighter gets a random one. A photo still being drawn
+        // replaces it when it arrives.
+        for (const p of this.players.values()) {
+          if (!this.createDone.has(p.id) || !p.look) {
+            const job = this.createJobs.get(p.id);
+            if (!p.look || job === undefined) p.look = randomLook(p.id + ':' + this.gameStartedAt, p.color);
+          }
+        }
+        break;
       case 'survey':
         for (const answers of this.surveyAnswers.values()) {
           answers.forEach((a, i) => {
@@ -651,6 +768,8 @@ export class Room {
 
   private resetRoundData(): void {
     this.createDone.clear();
+    this.createViews.clear();
+    this.createJobs.clear();
     this.surveyTargets.clear();
     this.surveyQuestions.clear();
     this.surveyAnswers.clear();
@@ -704,6 +823,7 @@ export class Room {
         connected: p.connected,
         isVip: p.id === vip,
         done: this.isDone(p.id),
+        look: p.look,
       }));
     let tournament: TournamentView | null = null;
     if (this.phase === 'tournament' || this.phase === 'results') {
@@ -747,7 +867,7 @@ export class Room {
       playerId,
       name: p.name,
       phase: this.phase,
-      create: this.phase === 'create' ? { submitted: this.createDone.has(playerId) } : null,
+      create: this.phase === 'create' ? this.createView(playerId) : null,
       survey:
         this.phase === 'survey' && target
           ? {

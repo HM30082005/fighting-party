@@ -3,6 +3,7 @@
 import { esc, secondsLeft, noteServerTime } from '/common.js';
 import { startArena } from '/theme/arena.js';
 import { paintFigure } from '/theme/sprites.js';
+import { paintLook } from '/theme/fighter.js';
 import { createFightView } from '/fight-view.js';
 
 const STAGE_W = 1600;
@@ -88,7 +89,14 @@ export function createHostView(root, handlers = {}) {
   function paintFigures() {
     screen.querySelectorAll('canvas[data-fig]').forEach((c, i) => {
       const d = c.dataset;
-      paintFigure(c, { color: d.color, seed: d.seed, pose: d.pose, frame: (frame + i) % 2 === 0 ? 1 : 0, flip: d.flip === '1' }, +d.scale);
+      const look = player(d.seed)?.look;
+      if (look) {
+        // the player's real fighter (stage 6); cheering = win pose, sad = hit pose
+        const pose = d.pose === 'cheer' ? 'win' : d.pose === 'sad' ? 'hit' : 'idle';
+        paintLook(c, look, { pose, tick: (frame + i) * 15, face: d.flip === '1' ? -1 : 1 });
+      } else {
+        paintFigure(c, { color: d.color, seed: d.seed, pose: d.pose, frame: (frame + i) % 2 === 0 ? 1 : 0, flip: d.flip === '1' }, +d.scale);
+      }
     });
   }
   setInterval(() => { frame++; paintFigures(); }, 450);
@@ -381,7 +389,7 @@ export function createHostView(root, handlers = {}) {
     if (live) {
       const t = state.tournament;
       if (pendingFrame && pendingFrame.fightId !== live.fightId) pendingFrame = null;
-      const who = (id) => ({ id, name: nameOf(id), color: colorOf(id) });
+      const who = (id) => ({ id, name: nameOf(id), color: colorOf(id), look: player(id)?.look ?? null });
       fight = createFightView(root.querySelector('#fightRoot'), { a: who(live.a), b: who(live.b), label: `Fight ${live.index + 1} of ${t.matches.length}` });
       if (pendingFrame?.matchIndex === live.index) fight.frame(pendingFrame);
     }

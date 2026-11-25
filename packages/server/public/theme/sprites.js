@@ -1,5 +1,6 @@
 // Little pixel people for nameplates, the podium and the VS screen.
-// They stand in for each player's AI-made fighter until stage 6 draws the real ones.
+// Since stage 6 these screens draw each player's real fighter (theme/fighter.js paintLook);
+// these figures are only used for players who don't have a fighter yet (e.g. in the lobby).
 
 const BODY = [
   '....oooo....',

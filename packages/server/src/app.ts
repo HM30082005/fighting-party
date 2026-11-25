@@ -20,6 +20,7 @@ import QRCode from 'qrcode';
 import { Server, type Socket } from 'socket.io';
 import { AIService } from './ai/AIService.ts';
 import { registerAIRoutes } from './ai/routes.ts';
+import { createFighterMaker } from './fighters/FighterMaker.ts';
 import { DEFAULT_TIMINGS, GameError, type Room, type Timings } from './rooms/Room.ts';
 import { RoomManager } from './rooms/RoomManager.ts';
 import { Storage } from './storage.ts';
@@ -107,6 +108,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
     random: options.random ?? Math.random,
     roomIdleMs: options.roomIdleMs ?? 30 * 60_000,
     onChange: markDirty,
+    makeFighter: createFighterMaker(ai, (m) => console.log(`[party] ${m}`)),
+    log: (m) => console.log(`[party] ${m}`),
     onHit: (room, { victimId, hit }) => {
       const sid = room.players.get(victimId)?.socketId;
       if (sid) io.to(sid).emit('fight:hit', hit);
@@ -162,7 +165,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
     pingInterval: 10_000,
     pingTimeout: 20_000,
     connectionStateRecovery: { maxDisconnectionDuration: 2 * 60_000 },
-    maxHttpBufferSize: 1e6,
+    // Round 1 photos (the phone shrinks them to about 150 KB; the schema allows up to 2 MB of text).
+    maxHttpBufferSize: 3e6,
   });
 
   function flush() {

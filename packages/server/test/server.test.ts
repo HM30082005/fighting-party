@@ -1,6 +1,7 @@
 import type { ClientToServerEvents, FightFrame, PrivateState, RoomState, ServerToClientEvents } from '@fp/shared';
 import { io as connect, type Socket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AIService } from '../src/ai/AIService.ts';
 import { createGameServer, type GameServer } from '../src/app.ts';
 import { parseTunnelUrl } from '../src/tunnel.ts';
 
@@ -13,7 +14,9 @@ beforeAll(async () => {
   server = await createGameServer({
     port: 0,
     host: '127.0.0.1',
-    timings: { createMs: 3000, surveyPerQuestionMs: 1000, draftMs: 3000, matchReadyMs: 400, fightMs: 50, fightIntroMs: 0, betweenMatchesMs: 50 },
+    timings: { createMs: 3000, createRevealMs: 0, surveyPerQuestionMs: 1000, draftMs: 3000, matchReadyMs: 400, fightMs: 50, fightIntroMs: 0, betweenMatchesMs: 50 },
+    // made-up AI answers: tests never call a real model
+    ai: new AIService({ dataDir: null, settings: { primary: 'fake', fallbacks: [] } }),
   });
 });
 afterAll(async () => {
@@ -109,9 +112,15 @@ describe('game server', () => {
     expect((await call(players[0]!.c, 'player:start')).ok).toBe(true);
     await until(() => hs.pub?.phase === 'create');
 
-    // Round 1
-    for (const p of players) expect((await call(p.c, 'player:submit', { phase: 'create', data: { kind: 'stub' } })).ok).toBe(true);
+    // Round 1: Ana sends a photo (about 1.2 MB of text, like a big phone photo), the rest go random.
+    const photo = 'data:image/jpeg;base64,' + Buffer.alloc(900_000, 7).toString('base64');
+    expect((await call(players[0]!.c, 'player:submit', { phase: 'create', data: { kind: 'photo', image: photo } })).ok).toBe(true);
+    await until(() => players[0]!.s.priv?.create?.status === 'ready');
+    expect(players[0]!.s.priv!.create).toMatchObject({ submitted: true, subject: 'a person in a red T-shirt' });
+    for (const p of players.slice(1)) expect((await call(p.c, 'player:submit', { phase: 'create', data: { kind: 'stub' } })).ok).toBe(true);
     await until(() => hs.pub?.phase === 'survey');
+    expect(hs.pub!.players.every((p) => p.look)).toBe(true);
+    expect(hs.pub!.players[0]!.look!.chest).toHaveLength(8);
 
     // Round 2: Dev's phone "locks" and comes back with the saved token.
     await until(() => players.every((p) => p.s.priv?.survey));

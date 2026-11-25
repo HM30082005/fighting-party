@@ -11,7 +11,7 @@ const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'P
 
 /**
  * @param {HTMLElement} root  element to fill (sits on the 1600x900 stage)
- * @param {{ a: {name,color,id}, b: {name,color,id}, label: string }} match
+ * @param {{ a: {name,color,id,look}, b: {name,color,id,look}, label: string }} match
  */
 export function createFightView(root, match) {
   root.innerHTML = `
@@ -174,7 +174,7 @@ export function createFightView(root, match) {
     const order = isAttack(fb.pose) && !isAttack(fa.pose) ? [['a', fa], ['b', fb]] : [['b', fb], ['a', fa]];
     for (const [k, f] of order) {
       const p = match[k];
-      drawFighter(ctx, { ...f, floorY: FLOOR_Y, color: p.color, seed: p.id, flash: now < flashUntil[k] });
+      drawFighter(ctx, { ...f, floorY: FLOOR_Y, color: p.color, seed: p.id, look: p.look, flash: now < flashUntil[k] });
     }
     drawProjectiles(s.f.projectiles, now);
     drawParticles();

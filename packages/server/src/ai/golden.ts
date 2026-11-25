@@ -9,7 +9,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { AIService } from './AIService.ts';
 import { PROMPTS_DIR, listPrompts } from './prompts.ts';
-import { checkAiTask, describePhotoTask, figureImage, visionCheckTask } from './tasks.ts';
+import { checkAiTask, describePhotoTask, dressFighterTask, figureImage, visionCheckTask, type CharacterSheet } from './tasks.ts';
 import { shapeImage, type TestColor, type TestShape } from './testImages.ts';
 import { PROVIDER_IDS, type AIImage, type AITask, type ProviderId } from './types.ts';
 
@@ -51,6 +51,7 @@ function taskFor(prompt: string, c: Case): { task: AITask<any>; expect?: Record<
     const img = c.file ? { mediaType: MIME[extname(String(c.file)).toLowerCase()]!, data: readFileSync(String(c.file)).toString('base64') } : imageFor(String(c.image));
     return { task: describePhotoTask(img, c.name.slice(0, 24), { cache: false }), expect: c.expect as Record<string, unknown> };
   }
+  if (prompt === 'dress-fighter') return { task: dressFighterTask(c.sheet as CharacterSheet, { cache: false }), expect: c.expect as Record<string, unknown> };
   throw new Error(`No golden runner for "${prompt}" yet`);
 }
 
@@ -79,7 +80,10 @@ for (const p of prompts) {
       const t0 = Date.now();
       try {
         const res = await ai.run({ ...task, providers: [provider], cache: false });
-        const wrong = Object.entries(expect ?? {}).filter(([k, v]) => (res.value as Record<string, unknown>)[k] !== v);
+        // "a.b" reads a nested field; "x|y" accepts either value
+        const read = (k: string) => k.split('.').reduce<unknown>((o, part) => (o as Record<string, unknown> | undefined)?.[part], res.value);
+        const ok = (k: string, v: unknown) => (typeof v === 'string' && v.includes('|') ? v.split('|').includes(String(read(k))) : read(k) === v);
+        const wrong = Object.entries(expect ?? {}).filter(([k, v]) => !ok(k, v));
         const tries = res.attempts.length;
         if (wrong.length) {
           console.log(`  ✗ ${c.name}: valid JSON but ${wrong.map(([k, v]) => `${k} should be ${JSON.stringify(v)}`).join(', ')}`);

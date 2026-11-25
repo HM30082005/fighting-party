@@ -158,3 +158,8 @@ body.fighting #app { max-width: none; padding: 0; }
 .ko[hidden] { display: none; }
 .ko { position: absolute; inset: 0; display: grid; place-items: center; font: 40px var(--px-title); color: var(--gold); text-shadow: 4px 4px 0 var(--gold-deep); background: rgba(30, 16, 32, 0.7); pointer-events: none; }
 .ko.count { background: transparent; font-size: 64px; color: #fff36a; text-shadow: 5px 5px 0 var(--night, #1e1020); }
+
+/* Stage 6: round 1 */
+.warn { background: rgba(192, 40, 58, 0.18); border: 2px solid #c0283a; padding: 8px 10px; margin: 8px 0; }
+.spinner.big { width: 56px; height: 56px; margin: 8px auto 12px; }
+#fighter { width: 192px; height: 264px; }

@@ -1,0 +1,30 @@
+{
+  "note": "Character sheets (as describe-photo writes them). Each must give a valid fighter; expect lists parts that must match.",
+  "cases": [
+    {
+      "name": "red hoodie and glasses",
+      "sheet": { "usable": true, "reason": "", "subject": "a person in a red hoodie and glasses", "bodyType": "average", "skinTone": "#e8b98f", "hair": { "style": "short messy", "color": "#4a3020" }, "top": { "kind": "hoodie", "color": "#c62828" }, "bottom": { "kind": "jeans", "color": "#33507a" }, "shoes": { "kind": "white trainers", "color": "#f2f2f2" }, "accessories": [{ "kind": "glasses", "color": "#111111" }], "signatureFeature": "big red hoodie and round glasses", "vibe": "Here for the snacks" },
+      "expect": { "top.style": "hoodie", "eyewear.style": "glasses" }
+    },
+    {
+      "name": "bearded guitarist",
+      "sheet": { "usable": true, "reason": "", "subject": "a bearded man holding an acoustic guitar", "bodyType": "broad", "skinTone": "#c58c5c", "hair": { "style": "long wavy", "color": "#2b1b10" }, "top": { "kind": "plaid shirt", "color": "#2f6b3a" }, "bottom": { "kind": "jeans", "color": "#2a3f66" }, "shoes": { "kind": "boots", "color": "#5a3a1a" }, "accessories": [{ "kind": "acoustic guitar", "color": "#c98a3a" }], "signatureFeature": "huge beard and a guitar", "vibe": "Plays Wonderwall unprompted" },
+      "expect": { "facialHair.style": "beard|longBeard", "item.anchor": "hand|back" }
+    },
+    {
+      "name": "teddy bear",
+      "sheet": { "usable": true, "reason": "", "subject": "a brown teddy bear with a red bow", "bodyType": "round", "skinTone": "#8a5a2b", "hair": { "style": "none", "color": "#8a5a2b" }, "top": { "kind": "none", "color": "#8a5a2b" }, "bottom": { "kind": "none", "color": "#8a5a2b" }, "shoes": { "kind": "none", "color": "#8a5a2b" }, "accessories": [{ "kind": "red bow tie", "color": "#d01c1c" }], "signatureFeature": "fuzzy round ears and a bow tie", "vibe": "Soft outside, menace inside" },
+      "expect": { "body": "round" }
+    },
+    {
+      "name": "dress and sun hat",
+      "sheet": { "usable": true, "reason": "", "subject": "a woman in a yellow summer dress and straw sun hat", "bodyType": "slim", "skinTone": "#f1c9a5", "hair": { "style": "long straight", "color": "#d9b45a" }, "top": { "kind": "summer dress", "color": "#f4d03f" }, "bottom": { "kind": "none", "color": "#f4d03f" }, "shoes": { "kind": "sandals", "color": "#a0703a" }, "accessories": [{ "kind": "straw sun hat", "color": "#d8b878" }, { "kind": "sunglasses", "color": "#222222" }], "signatureFeature": "giant straw sun hat", "vibe": "Main character energy" },
+      "expect": { "top.style": "dress" }
+    },
+    {
+      "name": "football kit",
+      "sheet": { "usable": true, "reason": "", "subject": "a man in a football kit with number 10", "bodyType": "average", "skinTone": "#7a4a2a", "hair": { "style": "buzz cut", "color": "#111111" }, "top": { "kind": "football jersey", "color": "#1f4fbf" }, "bottom": { "kind": "shorts", "color": "#ffffff" }, "shoes": { "kind": "football boots", "color": "#111111" }, "accessories": [], "signatureFeature": "number 10 jersey", "vibe": "Dives at the slightest touch" },
+      "expect": { "top.style": "jersey", "bottom.style": "shorts" }
+    }
+  ]
+}

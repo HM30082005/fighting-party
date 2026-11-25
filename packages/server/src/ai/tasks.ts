@@ -4,6 +4,27 @@
  * same way: a locked prompt file + a Zod schema + a made-up answer + (where it helps) a fallback.
  */
 import { z } from 'zod';
+import {
+  BODY_TYPES,
+  BOTTOMS,
+  CHEST_SIZE,
+  EXTRAS,
+  EYEWEAR,
+  FACIAL_HAIR,
+  FIGHTER_PALETTE,
+  HAIR_STYLES,
+  HEADWEAR,
+  ITEM_ANCHORS,
+  ITEM_SIZE,
+  PALETTE_NAMES,
+  PALETTE_SIZE,
+  SHOES,
+  SKIN_IDS,
+  TOPS,
+  drawCommandSchema,
+  gridPixels,
+  runDrawCommands,
+} from '@fp/shared';
 import { loadPrompt, renderPrompt } from './prompts.ts';
 import { TEST_COLORS, TEST_SHAPES, figureImage, shapeImage, type TestColor, type TestShape } from './testImages.ts';
 import type { AIImage, AITask } from './types.ts';
@@ -102,3 +123,76 @@ export function randomShape(random = Math.random): { shape: TestShape; color: Te
 }
 
 export { figureImage };
+
+// ------------------------------------------------------------------------------ dress-fighter
+
+const partColor = z.number().int().min(0).max(PALETTE_SIZE - 1);
+const part = <T extends readonly [string, ...string[]]>(styles: T) => z.object({ style: z.enum(styles), color: partColor });
+
+/** The AI's answer: parts from the library plus drawing commands for the chest print and item. */
+export const dressAnswerSchema = z
+  .object({
+    body: z.enum(BODY_TYPES),
+    tall: z.boolean(),
+    skin: z.number().int().min(0).max(SKIN_IDS.length - 1),
+    hair: part(HAIR_STYLES),
+    headwear: part(HEADWEAR),
+    facialHair: part(FACIAL_HAIR),
+    eyewear: part(EYEWEAR),
+    top: z.object({ style: z.enum(TOPS), color: partColor, trim: partColor }),
+    bottom: part(BOTTOMS),
+    shoes: part(SHOES),
+    extras: z.array(z.object({ kind: z.enum(EXTRAS), color: partColor })).max(3),
+    chestCommands: z.array(drawCommandSchema).max(30),
+    item: z.object({ anchor: z.enum(ITEM_ANCHORS), commands: z.array(drawCommandSchema).max(60) }),
+    signature: short(60),
+  })
+  .superRefine((a, ctx) => {
+    if (a.item.anchor !== 'none') {
+      const n = gridPixels(runDrawCommands(a.item.commands, ITEM_SIZE, ITEM_SIZE));
+      if (n < 12) ctx.addIssue({ code: 'custom', path: ['item', 'commands'], message: `the item only has ${n} pixels inside the 16x16 grid: draw it bigger, or use anchor "none" with no commands` });
+    }
+    if (a.chestCommands.length) {
+      const n = gridPixels(runDrawCommands(a.chestCommands, CHEST_SIZE, CHEST_SIZE));
+      if (n < 3) ctx.addIssue({ code: 'custom', path: ['chestCommands'], message: 'the chest print draws nothing inside the 8x8 grid' });
+    }
+    if (a.top.style !== 'none' && a.top.color === a.skin) {
+      ctx.addIssue({ code: 'custom', path: ['top', 'color'], message: 'the top is the same colour as the skin, so it will not show: pick a different palette id' });
+    }
+  });
+export type DressAnswer = z.infer<typeof dressAnswerSchema>;
+
+/** The palette as the prompt shows it. */
+export const paletteTable = () => FIGHTER_PALETTE.map((hex, i) => `${i}: ${PALETTE_NAMES[i]} ${hex}`).join('\n');
+
+/** The made-up answer for the Fake provider: the fake sheet's fighter with a little heart print. */
+export const FAKE_DRESS: DressAnswer = {
+  body: 'average',
+  tall: false,
+  skin: 2,
+  hair: { style: 'spiky', color: 8 },
+  headwear: { style: 'none', color: 6 },
+  facialHair: { style: 'none', color: 6 },
+  eyewear: { style: 'none', color: 6 },
+  top: { style: 'tshirt', color: 16, trim: 12 },
+  bottom: { style: 'jeans', color: 25 },
+  shoes: { style: 'trainers', color: 6 },
+  extras: [],
+  chestCommands: [
+    { op: 'rect', x: 1, y: 2, x2: 3, y2: 4, c: 12 },
+    { op: 'line', x: 2, y: 5, x2: 3, y2: 6, c: 12 },
+    { op: 'mirror', x: 0, y: 0, x2: 0, y2: 0, c: 0 },
+  ],
+  item: { anchor: 'none', commands: [] },
+  signature: 'arms spread wide for a hug',
+};
+
+/** Character sheet → fighter parts + drawings. Falls back to the keyword mapping of the sheet. */
+export function dressFighterTask(sheet: CharacterSheet, opts: { cache?: boolean } = {}): AITask<DressAnswer> {
+  const { usable: _u, reason: _r, ...rest } = sheet;
+  return fromPrompt('dress-fighter', { palette: paletteTable(), sheet: JSON.stringify(rest, null, 2) }, {
+    schema: dressAnswerSchema,
+    fake: () => FAKE_DRESS,
+    cache: opts.cache,
+  });
+}

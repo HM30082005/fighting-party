@@ -1,6 +1,7 @@
 // Phone controller: one screen per round, the landscape gamepad for fights, and automatic rejoin.
 import { glyphFor, mountGamepad } from './gamepad.js';
 import * as haptics from './haptics.js';
+import { paintLook } from '/theme/fighter.js';
 
 const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'];
 const MAKE_SOMETHING_UP = [
@@ -172,6 +173,7 @@ function screenKey() {
     case 'draft':
       return me.draft?.picks ? 'draft-locked' : 'draft';
     case 'create':
+      if (me.create?.status === 'working') return 'create-working';
       return me.create?.submitted ? 'create-done' : 'create';
     case 'tournament': {
       const m = pub.tournament?.matches[pub.tournament.currentIndex];
@@ -190,6 +192,7 @@ const SCREENS = {
   lobby: lobbyScreen,
   create: createScreen,
   'create-done': createDoneScreen,
+  'create-working': createWorkingScreen,
   'survey-done': () => portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>All done!</h2><p class="muted">Waiting for everyone else to finish roasting.</p></div>`),
   draft: draftScreen,
   'draft-locked': draftLockedScreen,
@@ -357,70 +360,131 @@ function lobbyScreen() {
   };
 }
 
-// --- Round 1: create ----------------------------------------------------------
+// --- Round 1: create (stage 6: the photo becomes your pixel fighter) ------------
 
-function createScreen() {
-  portrait(`
-    <div class="panel">
-      <h2>Make your fighter</h2>
-      <p class="muted">Take or pick a photo of a person, full body if you can.</p>
-      <div class="photo-btns">
-        <button id="takePhoto">📷 Take photo</button>
-        <button id="uploadPhoto" class="secondary">🖼️ Upload</button>
-      </div>
-      <input type="file" id="cam" accept="image/*" capture="user" hidden />
-      <input type="file" id="file" accept="image/*" hidden />
-      <img id="preview" class="preview" alt="Your photo" hidden />
-      <div style="height:12px"></div>
-      <button class="wide" id="send">Use placeholder fighter</button>
-      <div style="height:10px"></div>
-      <button class="secondary wide" disabled>Load saved fighter (coming soon)</button>
-      <p class="muted small">For now your photo stays on your phone. Turning it into a pixel-art fighter comes in a later update.</p>
-    </div>`);
-  let label = '';
-  const pick = (input) => {
+const POSE_SHOW = [['idle', 60], ['walk', 50], ['punch', 18], ['idle', 20], ['kick', 22], ['idle', 20], ['lowKick', 22], ['jump', 24], ['airKick', 22], ['block', 30], ['backKick', 28], ['cast', 30], ['hit', 14], ['win', 60]];
+
+/** A canvas that plays the fighter through its moves (so you see every animation works). */
+function fighterShow(canvas, getLook) {
+  let i = 0, t = 0, raf = 0, last = 0;
+  const step = (now) => {
+    raf = requestAnimationFrame(step);
+    if (now - last < 1000 / 30) return;
+    last = now;
+    const [pose, len] = POSE_SHOW[i];
+    t += 2; // 30 fps drawing, the game's 60 ticks a second
+    if (t >= len * 2) { t = 0; i = (i + 1) % POSE_SHOW.length; }
+    paintLook(canvas, getLook(), { pose, tick: t, color: self()?.color, seed: me?.playerId });
+  };
+  raf = requestAnimationFrame(step);
+  return () => cancelAnimationFrame(raf);
+}
+
+/** Shrink a photo on the phone before sending: longest side 768 px, JPEG. */
+function shrinkPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 768 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.naturalWidth * k));
+      c.height = Math.max(1, Math.round(img.naturalHeight * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => reject(new Error("Couldn't read that photo. Try a JPEG or PNG."));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+/** Wires the photo buttons inside `root`; calls back once a photo is sent. */
+function photoPicker(onSent) {
+  const send = async (input) => {
     const f = input.files?.[0];
+    input.value = '';
     if (!f) return;
-    const img = $('#preview');
-    if (img.src) URL.revokeObjectURL(img.src);
-    img.src = URL.createObjectURL(f);
-    img.hidden = false;
-    label = 'photo';
-    $('#send').textContent = 'Send this fighter';
+    try {
+      const data = await shrinkPhoto(f);
+      const ok = await submit('create', { kind: 'photo', image: data });
+      if (ok) onSent?.();
+    } catch (e) {
+      showError({ ok: false, error: e.message });
+    }
   };
   $('#takePhoto').onclick = () => $('#cam').click();
   $('#uploadPhoto').onclick = () => $('#file').click();
-  $('#cam').onchange = () => pick($('#cam'));
-  $('#file').onchange = () => pick($('#file'));
-  $('#send').onclick = () => submit('create', { kind: 'stub', label: label || undefined });
+  $('#cam').onchange = () => send($('#cam'));
+  $('#file').onchange = () => send($('#file'));
 }
 
-/** A simple placeholder fighter drawn in the player's colour (real sprites come from the AI later). */
-function drawPlaceholderFighter(canvas, color) {
-  const art = [
-    '....XXXX....', '...XXXXXX...', '...XSSSSX...', '...XSoSoX...', '...XSSSSX...', '....XSSX....',
-    '..CCCCCCCC..', '.CCCCCCCCCC.', 'SCC.CCCC.CCS', 'S...CCCC...S', '....CCCC....', '....PPPP....',
-    '....PP.PP...', '...PP...PP..', '...PP...PP..', '..XXX...XXX.',
-  ];
-  const pal = { X: '#2a2233', S: '#f1c27d', o: '#1b1b1b', C: color, P: '#3b3f6b' };
-  canvas.width = 12;
-  canvas.height = 16;
-  const g = canvas.getContext('2d');
-  art.forEach((row, y) => [...row].forEach((ch, x) => {
-    if (pal[ch]) { g.fillStyle = pal[ch]; g.fillRect(x, y, 1, 1); }
-  }));
+const PHOTO_BUTTONS = `
+  <div class="photo-btns">
+    <button id="takePhoto">📷 Take photo</button>
+    <button id="uploadPhoto" class="secondary">🖼️ Upload</button>
+  </div>
+  <input type="file" id="cam" accept="image/*" capture="user" hidden />
+  <input type="file" id="file" accept="image/*" hidden />`;
+
+function createScreen() {
+  const had = !!self()?.look;
+  portrait(`
+    <div class="panel">
+      <h2>Make your fighter</h2>
+      <p class="muted">Take or pick a photo of yourself (or anything with arms and legs). Full body is best. The AI turns it into your pixel fighter.</p>
+      <p class="warn" id="rejected" hidden></p>
+      ${PHOTO_BUTTONS}
+      <div style="height:12px"></div>
+      ${had ? '<button class="wide" id="keep">Keep my fighter from last game</button><div style="height:10px"></div>' : ''}
+      <button class="secondary wide" id="random">🎲 Surprise me (random fighter)</button>
+      <p class="muted small">Your photo goes only to the host's computer and its AI. It isn't saved.</p>
+    </div>`);
+  photoPicker();
+  $('#random').onclick = () => submit('create', { kind: 'random' });
+  if (had) $('#keep').onclick = () => submit('create', { kind: 'keep' });
+  return {
+    update() {
+      const r = $('#rejected');
+      const bad = me.create?.status === 'rejected';
+      r.hidden = !bad;
+      if (bad) r.textContent = `${me.create.message} Try another photo.`;
+    },
+  };
+}
+
+function createWorkingScreen() {
+  portrait(`
+    <div class="panel center">
+      <div class="spinner big"></div>
+      <h2>Drawing your fighter…</h2>
+      <p class="muted" id="progress"></p>
+      <p class="muted small">This takes about half a minute.</p>
+    </div>`);
+  return { update() { $('#progress').textContent = me.create?.message ?? ''; } };
 }
 
 function createDoneScreen() {
   portrait(`
     <div class="panel fighter-card">
       <h2>Fighter ready!</h2>
-      <canvas class="pixel" id="fighter" style="width:144px;height:192px"></canvas>
-      <p class="muted center">This is a placeholder. Your real pixel-art fighter will appear here.</p>
-      <button class="secondary" disabled>Reroll (coming soon)</button>
+      <canvas id="fighter" width="192" height="264" class="pixel"></canvas>
+      <p class="center" id="sig"></p>
+      <p class="muted center small" id="vibe"></p>
+      <p class="warn" id="rejected" hidden></p>
+      <p class="muted center small">Not you? Try another photo:</p>
+      ${PHOTO_BUTTONS}
     </div>
     <p class="muted center">Waiting for everyone else…</p>`);
-  drawPlaceholderFighter($('#fighter'), self()?.color ?? '#ffcc33');
+  photoPicker();
+  const stop = fighterShow($('#fighter'), () => self()?.look);
+  return {
+    update() {
+      const look = self()?.look;
+      $('#sig').textContent = look?.signature && look.signature !== 'a mystery fighter' ? look.signature : 'A mystery fighter!';
+      $('#vibe').textContent = me.create?.vibe ? `“${me.create.vibe}”` : '';
+    },
+    unmount: stop,
+  };
 }
 
 // --- Round 2: roast survey ----------------------------------------------------
