@@ -1,0 +1,365 @@
+// Big screen (stage 3): everything the host's laptop shows and streams.
+// Pure rendering: host.html wires it to the server, host-demo.js feeds it made-up rooms.
+import { esc, secondsLeft, noteServerTime } from '/common.js';
+import { startArena } from '/theme/arena.js';
+import { paintFigure } from '/theme/sprites.js';
+
+const STAGE_W = 1600;
+const STAGE_H = 900;
+
+const ROUNDS = {
+  create: { n: 1, title: 'Create your fighter', text: 'Take a photo of yourself (or anything with arms and legs). It becomes your pixel fighter.' },
+  survey: { n: 2, title: 'Roast survey', text: 'Answer questions about the friend on your phone. Funny stories wanted. Nobody sees who wrote what.' },
+  draft: { n: 3, title: 'Blind draft', text: 'Pick 3 of 5 mystery abilities. You only get the cooldown and a vague hint. Choose wisely. Or don\'t.' },
+};
+const SPLASHES = [
+  'Now with 100% more roasting!', 'Friendships not included!', 'Built on lies about your friends!',
+  'Pixel-perfect betrayal!', 'No refunds!', 'Phones out!', 'Your mum would be proud!', 'Bring snacks!',
+];
+const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'PUNCH', kick: 'KICK', block: 'BLOCK', ab0: 'AB1', ab1: 'AB2', ab2: 'AB3' };
+
+export function createHostView(root, handlers = {}) {
+  root.innerHTML = `
+    <canvas class="px-bg" id="bg" aria-hidden="true"></canvas>
+    <div id="stage">
+      <div id="screen"></div>
+      <div id="reactions" aria-live="polite"></div>
+      <div id="hostbar">
+        <span class="hint">Host buttons hide when the mouse stops. Press H to show or hide.</span>
+        <button class="px-btn dark" id="skipBtn">Skip</button>
+        <button class="px-btn dark" id="restartBtn">New game</button>
+        <button class="px-btn red" id="closeBtn">Close room</button>
+      </div>
+      <div id="toast" hidden></div>
+      <div id="offline" hidden><div class="px-panel px-notch"><div class="px-label">Connection lost</div><div class="big">Reconnecting…</div></div></div>
+    </div>`;
+  const $ = (s) => root.querySelector(s);
+  const arena = startArena($('#bg'));
+  const stage = $('#stage');
+  const screen = $('#screen');
+  let state = null;
+  let screenKey = '';
+  let splash = SPLASHES[Math.floor(Math.random() * SPLASHES.length)];
+
+  function fit() {
+    const k = Math.min(innerWidth / STAGE_W, innerHeight / STAGE_H);
+    stage.style.setProperty('--k', String(k));
+  }
+  addEventListener('resize', fit);
+  fit();
+
+  // Host buttons fade out when the mouse is idle, so the stream looks clean.
+  let idle = 0;
+  let pinned = null; // null = auto, true = always shown, false = always hidden
+  const bar = $('#hostbar');
+  const showBar = () => {
+    if (pinned === false) return;
+    bar.classList.add('show');
+    clearTimeout(idle);
+    if (pinned !== true) idle = setTimeout(() => bar.classList.remove('show'), 3000);
+  };
+  addEventListener('mousemove', showBar);
+  addEventListener('keydown', (e) => {
+    if (e.key === 'h' || e.key === 'H') {
+      pinned = bar.classList.contains('show') ? false : true;
+      bar.classList.toggle('show', pinned);
+    }
+  });
+  $('#skipBtn').onclick = () => handlers.onSkip?.();
+  $('#restartBtn').onclick = () => handlers.onRestart?.();
+  $('#closeBtn').onclick = () => handlers.onClose?.();
+
+  const player = (id) => state?.players.find((p) => p.id === id);
+  const nameOf = (id) => player(id)?.name ?? '?';
+  const colorOf = (id) => player(id)?.color ?? '#888';
+
+  function fig(p, scale, pose = 'idle', extra = '') {
+    if (!p) return '';
+    return `<canvas class="px-figure ${extra}" width="${12 * scale}" height="${17 * scale}" data-fig
+      data-color="${esc(p.color)}" data-seed="${esc(p.id)}" data-scale="${scale}" data-pose="${pose}"></canvas>`;
+  }
+  let frame = 0;
+  function paintFigures() {
+    screen.querySelectorAll('canvas[data-fig]').forEach((c, i) => {
+      const d = c.dataset;
+      paintFigure(c, { color: d.color, seed: d.seed, pose: d.pose, frame: (frame + i) % 2 === 0 ? 1 : 0, flip: d.flip === '1' }, +d.scale);
+    });
+  }
+  setInterval(() => { frame++; paintFigures(); }, 450);
+
+  function plate(p, opts = {}) {
+    if (!p) return '';
+    const tag = opts.tag ?? '';
+    return `<div class="plate ${p.connected ? '' : 'away'}" style="--pc:${esc(p.color)}">
+      ${p.isVip && opts.vip !== false ? '<div class="crown" title="VIP">VIP</div>' : ''}
+      ${fig(p, opts.scale ?? 6, opts.pose ?? 'idle')}
+      <div class="nm">${esc(p.name)}</div>
+      ${tag}
+      ${opts.kick ? `<button class="kick" data-kick="${esc(p.id)}" title="Remove ${esc(p.name)}">✕</button>` : ''}
+    </div>`;
+  }
+
+  function timerHtml() {
+    return `<div class="timer px-panel px-notch" id="timer" ${state?.deadline ? '' : 'hidden'}><span class="px-label">Time</span><b id="timerNum"></b></div>`;
+  }
+  function tickTimer() {
+    const el = root.querySelector('#timerNum');
+    if (!el || !state) return;
+    const left = secondsLeft(state.deadline);
+    root.querySelector('#timer').hidden = left == null;
+    el.textContent = left ?? '';
+    el.parentElement.classList.toggle('low', left != null && left <= 10);
+  }
+  setInterval(tickTimer, 250);
+
+  function corner() {
+    return `<div class="corner"><span class="px-label">Room</span> <b>${esc(state.code)}</b></div>`;
+  }
+
+  // -------------------------------------------------------------------------- screens
+
+  function startScreen() {
+    return `
+      <div class="title-wrap">
+        <div class="logo-box"><h1 class="px-title logo">Party<br>Fighter</h1><div class="splash">${esc(splash)}</div></div>
+      </div>
+      <div class="menu">
+        <button class="px-btn big" id="createBtn">Create room</button>
+        <button class="px-btn dark big" id="fsBtn">Full screen</button>
+        <div class="err" id="startError"></div>
+      </div>
+      <div class="footer-note">Up to 8 fighters · everyone plays on their phone</div>`;
+  }
+
+  function lobbyScreen() {
+    const s = state;
+    const slots = [];
+    for (let i = 0; i < 8; i++) {
+      const p = s.players[i];
+      slots.push(p ? plate(p, { kick: true, scale: 7 }) : `<div class="plate empty"><div class="ghost">?</div><div class="nm">Open slot</div></div>`);
+    }
+    const vip = s.players.find((p) => p.isVip);
+    const need = Math.max(0, 2 - s.players.length);
+    const local = s.joinUrl.includes('localhost');
+    return `
+      <div class="lobby-top">
+        <h1 class="px-title logo small">Party Fighter</h1>
+      </div>
+      <div class="lobby-mid">
+        <div class="px-panel px-notch join">
+          <div class="px-label">Join on your phone</div>
+          <div class="url">${esc(s.joinUrl.replace(/^https?:\/\//, ''))}</div>
+          ${local ? '<div class="warn">No tunnel or Wi-Fi address yet: only this computer can join.</div>' : ''}
+          <div class="px-label" style="margin-top:28px">Room code</div>
+          <div class="code">${[...s.code].map((c) => `<span>${esc(c)}</span>`).join('')}</div>
+        </div>
+        <div class="px-panel px-notch qr">
+          <img alt="QR code to join" src="${esc(s.qrSrc ?? `/api/rooms/${s.code}/qr.svg?u=${encodeURIComponent(s.joinUrl)}`)}">
+          <div class="px-label">Scan to join</div>
+        </div>
+      </div>
+      <div class="px-panel px-notch roster">
+        <div class="roster-head">
+          <div class="px-label">Fighters <b>${s.players.length}/8</b></div>
+          <div class="status">${need ? `Need ${need} more fighter${need > 1 ? 's' : ''} to start` : vip ? `<b style="color:${esc(vip.color)}">${esc(vip.name)}</b> (VIP) can start from their phone` : 'Ready to start'}</div>
+          <div class="lobby-btns">
+            <button class="px-btn" id="startBtn" ${s.players.length < 2 ? 'disabled' : ''}>Start game</button>
+          </div>
+        </div>
+        <div class="slots">${slots.join('')}</div>
+      </div>`;
+  }
+
+  function roundScreen() {
+    const s = state;
+    const r = ROUNDS[s.phase];
+    const done = s.players.filter((p) => p.done).length;
+    return `
+      ${corner()}
+      ${timerHtml()}
+      <div class="round-head">
+        <div class="px-label">Round ${r.n} of 4</div>
+        <h1 class="px-title round-title">${esc(r.title)}</h1>
+        <p class="round-text">${esc(r.text)}</p>
+      </div>
+      <div class="crowd">
+        ${s.players.map((p) => plate(p, {
+          scale: 8, pose: p.done ? 'cheer' : 'idle',
+          tag: !p.connected ? '<div class="tag away">Away</div>' : p.done ? '<div class="tag ok">Done!</div>' : '<div class="tag wait"><i></i><i></i><i></i></div>',
+        })).join('')}
+      </div>
+      <div class="progress px-panel px-notch">
+        <div class="px-label">${done} of ${s.players.length} done</div>
+        <div class="bar"><i style="width:${(100 * done) / Math.max(1, s.players.length)}%"></i></div>
+      </div>`;
+  }
+
+  function hpBar(hp) {
+    const cls = hp <= 20 ? 'crit' : hp <= 45 ? 'low' : '';
+    return `<div class="px-hp"><i class="${cls}" style="width:${Math.max(0, Math.min(100, hp))}%"></i></div>`;
+  }
+
+  function fightCard(m, t) {
+    const a = player(m.a), b = player(m.b);
+    const side = (p, key) => {
+      const ready = m.readyIds.includes(p?.id);
+      const won = m.winnerId === p?.id;
+      const lost = m.status === 'done' && !won;
+      let under = '';
+      if (m.status === 'waiting') under = ready ? '<div class="tag ok">Ready!</div>' : '<div class="tag wait-text">Press READY</div>';
+      if (m.status === 'fighting') under = `<div class="keys">${(m.held?.[key] ?? []).map((k) => `<span>${KEY_LABEL[k] ?? esc(k)}</span>`).join('')}</div>`;
+      if (m.status === 'done') under = won ? '<div class="tag ok">Winner!</div>' : '<div class="tag away">K.O.</div>';
+      return `<div class="fighter ${key}" style="--pc:${esc(p?.color ?? '#888')}">
+        <div class="fname">${esc(p?.name ?? '?')}</div>
+        ${m.hp ? hpBar(m.hp[key]) : m.hpLeft ? hpBar(m.hpLeft[key]) : hpBar(100)}
+        <div class="figbox">${fig(p, 16, won ? 'cheer' : lost ? 'sad' : 'idle', key === 'b' ? 'flip' : '')}</div>
+        ${under}
+      </div>`;
+    };
+    const label = m.status === 'fighting' ? 'Fight!' : m.status === 'done' ? `${esc(nameOf(m.winnerId))} wins!` : 'Get ready';
+    return `
+      <div class="px-label match-no">Fight ${m.index + 1} of ${t.matches.length}</div>
+      <div class="versus">
+        ${side(a, 'a')}
+        <div class="vs-mid"><div class="px-title vs">VS</div><div class="vs-state ${m.status}">${label}</div></div>
+        ${side(b, 'b')}
+      </div>`;
+  }
+
+  function standingsHtml(t, limit = 8) {
+    return `<table class="standings">
+      <tr><th></th><th>Fighter</th><th>W</th><th>L</th><th>HP</th></tr>
+      ${t.standings.slice(0, limit).map((x, i) => `<tr>
+        <td class="rank">${i + 1}</td>
+        <td><span class="sw" style="background:${esc(colorOf(x.playerId))}"></span>${esc(nameOf(x.playerId))}</td>
+        <td>${x.wins}</td><td>${x.losses}</td><td>${x.hpLeft}</td></tr>`).join('')}
+    </table>`;
+  }
+
+  function tournamentScreen() {
+    const t = state.tournament;
+    if (!t) return `${corner()}<div class="round-head"><h1 class="px-title round-title">Tournament</h1></div>`;
+    const cur = t.matches[t.currentIndex ?? -1] ?? [...t.matches].reverse().find((m) => m.status === 'done') ?? t.matches[0];
+    const next = t.matches.filter((m) => m.status === 'waiting' && m.index !== cur?.index).slice(0, 3);
+    return `
+      ${corner()}
+      ${timerHtml()}
+      <div class="tour">
+        <div class="arena-col">${cur ? fightCard(cur, t) : ''}</div>
+        <div class="side-col">
+          <div class="px-panel px-notch">
+            <div class="px-label">Standings</div>
+            ${standingsHtml(t)}
+          </div>
+          <div class="px-panel px-notch upnext">
+            <div class="px-label">Up next</div>
+            ${next.length ? next.map((m) => `<div class="nx"><b style="color:${esc(colorOf(m.a))}">${esc(nameOf(m.a))}</b> vs <b style="color:${esc(colorOf(m.b))}">${esc(nameOf(m.b))}</b></div>`).join('') : '<div class="nx dim">Last fight!</div>'}
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function resultsScreen() {
+    const t = state.tournament;
+    const order = t ? t.standings.map((x) => player(x.playerId)).filter(Boolean) : state.players;
+    const [first, second, third] = order;
+    const step = (p, place, h) => p ? `<div class="step p${place}">
+        ${fig(p, place === 1 ? 14 : 11, place === 1 ? 'cheer' : 'idle')}
+        <div class="nm" style="--pc:${esc(p.color)}">${esc(p.name)}</div>
+        <div class="block" style="height:${h}px"><span class="px-title">${place}</span></div>
+      </div>` : '';
+    return `
+      ${corner()}
+      <div class="results">
+        <div class="podium-wrap">
+          <h1 class="px-title round-title">Champion!</h1>
+          <div class="podium">${step(second, 2, 150)}${step(first, 1, 220)}${step(third, 3, 100)}</div>
+        </div>
+        <div class="px-panel px-notch">
+          <div class="px-label">Final standings</div>
+          ${t ? standingsHtml(t) : ''}
+          <div class="end-btns">
+            <button class="px-btn" id="againBtn">Play again</button>
+          </div>
+        </div>
+      </div>
+      <div class="confetti" aria-hidden="true">${Array.from({ length: 40 }, (_, i) => `<i style="left:${(i * 37) % 100}%;animation-delay:${(i * 0.23) % 4}s;background:${['#ffd25a', '#e74c3c', '#3498db', '#2ecc71', '#ff6fb5'][i % 5]}"></i>`).join('')}</div>`;
+  }
+
+  // -------------------------------------------------------------------------- render
+
+  function keyFor(s) {
+    if (!s) return 'start';
+    if (s.phase === 'tournament') return `tour:${JSON.stringify(s.tournament)}:${s.players.map((p) => p.id + p.connected).join()}`;
+    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}`;
+  }
+
+  function wire() {
+    const create = root.querySelector('#createBtn');
+    if (create) create.onclick = () => handlers.onCreate?.();
+    const fs = root.querySelector('#fsBtn');
+    if (fs) fs.onclick = () => document.documentElement.requestFullscreen?.().catch(() => {});
+    const start = root.querySelector('#startBtn');
+    if (start) start.onclick = () => handlers.onStart?.();
+    const again = root.querySelector('#againBtn');
+    if (again) again.onclick = () => handlers.onRestart?.();
+    root.querySelectorAll('[data-kick]').forEach((b) => (b.onclick = () => handlers.onKick?.(b.dataset.kick)));
+  }
+
+  function render(next) {
+    state = next;
+    if (state?.serverNow) noteServerTime(state.serverNow);
+    arena.setFlags(state?.players.map((p) => p.color));
+    const key = keyFor(state);
+    stage.dataset.phase = state?.phase ?? 'start';
+    $('#skipBtn').hidden = !state || state.phase === 'lobby' || state.phase === 'results';
+    $('#restartBtn').hidden = !state || state.phase === 'lobby';
+    $('#closeBtn').hidden = !state;
+    if (key === screenKey) return;
+    screenKey = key;
+    const phase = state?.phase ?? 'start';
+    screen.className = `screen-${phase}`;
+    screen.innerHTML = !state ? startScreen()
+      : phase === 'lobby' ? lobbyScreen()
+      : ROUNDS[phase] ? roundScreen()
+      : phase === 'tournament' ? tournamentScreen()
+      : resultsScreen();
+    wire();
+    paintFigures();
+    tickTimer();
+  }
+
+  function reaction(playerId, emoji) {
+    const p = player(playerId);
+    const el = document.createElement('div');
+    el.className = 'react';
+    el.style.setProperty('--pc', p?.color ?? '#888');
+    el.style.setProperty('--x', `${Math.round(Math.random() * 60)}px`);
+    el.innerHTML = `<b>${esc(emoji)}</b><span>${esc(p?.name ?? '?')}</span>`;
+    $('#reactions').appendChild(el);
+    setTimeout(() => el.remove(), 3200);
+  }
+
+  let toastTimer = 0;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.hidden = !msg;
+    clearTimeout(toastTimer);
+    if (msg) toastTimer = setTimeout(() => (el.hidden = true), 4000);
+  }
+  function startError(msg) {
+    const el = root.querySelector('#startError');
+    if (el) el.textContent = msg; else toast(msg);
+  }
+
+  render(null);
+  return {
+    render,
+    reaction,
+    toast,
+    startError,
+    setOnline(on) { $('#offline').hidden = on; },
+    newSplash() { splash = SPLASHES[Math.floor(Math.random() * SPLASHES.length)]; },
+  };
+}

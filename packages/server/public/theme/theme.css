@@ -1,0 +1,109 @@
+/* "Arena at sunset" theme, shared by the big screen (/host) and the phones (/).
+   Chunky pixel title, sandstone block buttons, dark see-through panels, pixel fonts.
+   Fonts are free (SIL Open Font License) and served from the game itself, so it works offline. */
+
+@import url('/fonts/press-start-2p/index.css');
+@import url('/fonts/vt323/index.css');
+/* VT323 has no Cyrillic, so Cyrillic letters in body text use Press Start 2P shrunk to match. */
+@font-face { font-family: 'PF Body Cyrillic'; font-display: swap; size-adjust: 62%; unicode-range: U+0400-04FF;
+  src: url('/fonts/press-start-2p/files/press-start-2p-cyrillic-400-normal.woff2') format('woff2'); }
+
+:root {
+  color-scheme: dark;
+  --px-title: 'Press Start 2P', 'Courier New', monospace;
+  --px-body: 'VT323', 'PF Body Cyrillic', 'Courier New', monospace;
+  --night: #1e1020;          /* outlines and darkest shade */
+  --panel: rgba(28, 14, 34, 0.78);
+  --panel-solid: #2a1630;
+  --panel-edge: #5a2e52;
+  --ink: #fff3e0;
+  --muted: #d8a8b8;
+  --gold: #ffd25a;
+  --gold-deep: #c8472a;
+  --sand: #d9a66a;
+  --sand-hi: #f6d39a;
+  --sand-lo: #8a5a34;
+  --good: #7ee06a;
+  --bad: #ff5a4a;
+  --u: 4px;                   /* one "pixel" of UI chrome */
+}
+
+.px-bg {
+  position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 0;
+  image-rendering: pixelated; image-rendering: crisp-edges; background: #2b1b4a;
+}
+[hidden] { display: none !important; }
+.px-figure, canvas.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
+
+/* Notched pixel corners */
+.px-notch {
+  clip-path: polygon(0 var(--u), var(--u) var(--u), var(--u) 0, calc(100% - var(--u)) 0, calc(100% - var(--u)) var(--u),
+    100% var(--u), 100% calc(100% - var(--u)), calc(100% - var(--u)) calc(100% - var(--u)), calc(100% - var(--u)) 100%,
+    var(--u) 100%, var(--u) calc(100% - var(--u)), 0 calc(100% - var(--u)));
+}
+
+.px-panel {
+  background: var(--panel);
+  box-shadow: inset 0 0 0 var(--u) var(--panel-edge), inset 0 0 0 calc(var(--u) * 2) var(--night);
+  padding: calc(var(--u) * 5);
+  color: var(--ink);
+  backdrop-filter: blur(2px);
+}
+
+.px-title {
+  font-family: var(--px-title);
+  color: var(--gold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  line-height: 1.15;
+  text-shadow:
+    0 calc(var(--u) * -1) 0 #fff2b0,
+    var(--u) var(--u) 0 var(--gold-deep), calc(var(--u) * 2) calc(var(--u) * 2) 0 var(--gold-deep),
+    calc(var(--u) * 3) calc(var(--u) * 3) 0 var(--night), calc(var(--u) * 4) calc(var(--u) * 4) 0 var(--night);
+}
+
+.px-label { font-family: var(--px-title); font-size: 14px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+
+/* Sandstone block button */
+.px-btn {
+  font-family: var(--px-title);
+  font-size: 18px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #3a1e14;
+  background: var(--sand);
+  border: 0;
+  border-radius: 0;
+  padding: 18px 26px 22px;
+  min-height: 0;
+  cursor: pointer;
+  position: relative;
+  box-shadow:
+    inset var(--u) var(--u) 0 var(--sand-hi),
+    inset calc(var(--u) * -1) calc(var(--u) * -2) 0 var(--sand-lo),
+    0 0 0 var(--u) var(--night);
+  text-shadow: 0 2px 0 rgba(255, 240, 200, 0.5);
+  transition: none;
+}
+.px-btn:hover:not(:disabled), .px-btn:focus-visible { color: #fff6c0; background: #c98e54; text-shadow: 2px 2px 0 #5a2a14; outline: none; }
+.px-btn:active:not(:disabled) {
+  transform: translateY(var(--u));
+  box-shadow: inset var(--u) var(--u) 0 var(--sand-lo), 0 0 0 var(--u) var(--night);
+}
+.px-btn:disabled { background: #6a5a62; color: #3a2e36; box-shadow: inset var(--u) var(--u) 0 #8a7a80, inset calc(var(--u) * -1) calc(var(--u) * -2) 0 #4a3a42, 0 0 0 var(--u) var(--night); text-shadow: none; cursor: default; }
+.px-btn.red { background: #c8503a; color: #fff0e0; box-shadow: inset var(--u) var(--u) 0 #f08a6a, inset calc(var(--u) * -1) calc(var(--u) * -2) 0 #7a2a1e, 0 0 0 var(--u) var(--night); text-shadow: 2px 2px 0 #5a1a10; }
+.px-btn.red:hover:not(:disabled) { background: #d8604a; color: #fff6c0; }
+.px-btn.dark { background: #4a3048; color: var(--ink); box-shadow: inset var(--u) var(--u) 0 #6e4a6a, inset calc(var(--u) * -1) calc(var(--u) * -2) 0 #2a1628, 0 0 0 var(--u) var(--night); text-shadow: 2px 2px 0 var(--night); }
+.px-btn.dark:hover:not(:disabled) { background: #5a3a58; color: var(--gold); }
+
+/* Pixel health bar with segments */
+.px-hp { height: 28px; background: #3a1420; box-shadow: 0 0 0 var(--u) var(--night); position: relative; overflow: hidden; }
+.px-hp > i { position: absolute; inset: 0 auto 0 0; background: var(--good); box-shadow: inset 0 6px 0 rgba(255, 255, 255, 0.35), inset 0 -6px 0 rgba(0, 0, 0, 0.2); transition: width 0.15s steps(4); }
+.px-hp > i.low { background: #ffb02a; }
+.px-hp > i.crit { background: var(--bad); }
+.px-hp::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 4px), var(--night) calc(10% - 4px) 10%); }
+
+@keyframes px-pulse { 50% { transform: rotate(-12deg) scale(1.08); } }
+@keyframes px-blink { 50% { opacity: 0.25; } }
+@keyframes px-hop { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(-14px); } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }

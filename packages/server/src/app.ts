@@ -1,4 +1,6 @@
 import { networkInterfaces } from 'node:os';
+import { createRequire } from 'node:module';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import {
@@ -39,6 +41,12 @@ interface SocketData {
 type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
+/** Free pixel fonts (SIL Open Font License), served from npm packages so the game works offline. */
+const require = createRequire(import.meta.url);
+const FONT_DIRS = {
+  'press-start-2p': dirname(require.resolve('@fontsource/press-start-2p/package.json')),
+  vt323: dirname(require.resolve('@fontsource/vt323/package.json')),
+};
 /** The phone controller (packages/controller), served at / and /c/. */
 const CONTROLLER_DIR = fileURLToPath(new URL('../../controller/public', import.meta.url));
 
@@ -110,6 +118,9 @@ export async function createGameServer(options: GameServerOptions = {}) {
     cacheControl: false,
     setHeaders: (reply) => void reply.header('cache-control', 'no-cache'),
   });
+  for (const [name, root] of Object.entries(FONT_DIRS)) {
+    await app.register(fastifyStatic, { root, prefix: `/fonts/${name}/`, decorateReply: false, allowedPath: (p) => /^\/(index\.css|files\/[\w.-]+\.woff2?)$/.test(p) });
+  }
   app.get('/', (_req, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html', CONTROLLER_DIR));
   /** Colours already taken, so the join screen can grey them out. */
   app.get<{ Params: { code: string } }>('/api/rooms/:code', (req, reply) => {

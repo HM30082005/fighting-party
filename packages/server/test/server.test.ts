@@ -66,6 +66,13 @@ describe('game server', () => {
     const qr = await fetch(`${server.localUrl}/api/rooms/${roomCode}/qr.svg`);
     expect(qr.headers.get('content-type')).toContain('image/svg+xml');
     expect((await fetch(`${server.localUrl}/api/rooms/ZZZZ/qr.svg`)).status).toBe(404);
+    // stage 3 look: shared theme files and the bundled pixel fonts (only their CSS and font files)
+    for (const path of ['/theme/theme.css', '/theme/arena.js', '/theme/sprites.js', '/host-view.js', '/host.css',
+      '/fonts/press-start-2p/index.css', '/fonts/vt323/files/vt323-latin-400-normal.woff2',
+      '/fonts/press-start-2p/files/press-start-2p-cyrillic-400-normal.woff2']) {
+      expect((await fetch(`${server.localUrl}${path}`)).status, path).toBe(200);
+    }
+    expect((await fetch(`${server.localUrl}/fonts/vt323/package.json`)).status).toBe(404);
     server.setPublicUrl('https://example.trycloudflare.com');
     const s = watch(host);
     await until(() => s.pub?.joinUrl === `https://example.trycloudflare.com/?room=${roomCode}`);

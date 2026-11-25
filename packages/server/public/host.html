@@ -3,198 +3,68 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Party Fighter: Host</title>
-  <link rel="stylesheet" href="/common.css" />
+  <title>Party Fighter</title>
+  <link rel="stylesheet" href="/theme/theme.css" />
+  <link rel="stylesheet" href="/host.css" />
   <style>
-    .code { font-size: 64px; letter-spacing: 8px; font-weight: 900; color: var(--accent); }
-    .qr { width: 180px; height: 180px; background: #fff; border-radius: 8px; padding: 6px; }
-    .timer { font-size: 40px; font-weight: 800; }
-    .done { color: var(--good); }
-    .hp { display: inline-block; width: 90px; height: 10px; background: #3a1f28; border-radius: 5px; overflow: hidden; vertical-align: middle; }
-    .hp > i { display: block; height: 100%; background: var(--good); }
-    .held { font-size: 12px; color: var(--accent); }
-    #reactions { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column-reverse; gap: 6px; pointer-events: none; }
-    #reactions div { background: var(--panel); border-radius: 999px; padding: 6px 14px; animation: rise 3s ease-out forwards; }
-    #reactions b { font-size: 26px; vertical-align: middle; }
-    @keyframes rise { 0% { opacity: 0; transform: translateY(20px); } 10%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+    #demoBar { position: fixed; top: 6px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; z-index: 5; flex-wrap: wrap; justify-content: center; }
+    #demoBar button { font: 12px system-ui, sans-serif; padding: 4px 8px; border: 0; background: rgba(0,0,0,.55); color: #fff; cursor: pointer; }
+    #demoBar button.on { background: #ffd25a; color: #000; }
   </style>
 </head>
 <body>
-<main>
-  <div id="start" class="panel">
-    <h1>Party Fighter</h1>
-    <p class="muted">Host test page. The real big screen arrives in stage 3.</p>
-    <button id="create">Create room</button>
-    <div class="error" id="startError"></div>
-  </div>
-
-  <div id="game" hidden>
-    <div class="panel row" style="justify-content: space-between">
-      <div>
-        <div class="muted">Room code</div>
-        <div class="code" id="code"></div>
-        <div>Join at <a id="joinUrl" target="_blank"></a></div>
-        <div class="muted" id="hostWarn"></div>
-      </div>
-      <img class="qr" id="qr" alt="QR code to join" />
-    </div>
-
-    <div class="panel">
-      <div class="row" style="justify-content: space-between">
-        <h2 id="phase"></h2>
-        <div class="timer" id="timer"></div>
-      </div>
-      <div class="row">
-        <button id="startBtn">Start game</button>
-        <button id="skipBtn" class="secondary">Skip / next</button>
-        <button id="restartBtn" class="secondary">New game, same players</button>
-        <button id="closeBtn" class="danger">Close room</button>
-      </div>
-      <div class="error" id="error"></div>
-    </div>
-
-    <div class="panel">
-      <h3>Players <span class="muted" id="count"></span></h3>
-      <div class="row" id="players"></div>
-    </div>
-
-    <div class="panel" id="tournamentPanel" hidden>
-      <h3>Matches</h3>
-      <table id="matches"></table>
-      <h3>Standings</h3>
-      <table id="standings"></table>
-    </div>
-
-    <div class="panel" id="answersPanel" hidden>
-      <h3>Roast answers so far</h3>
-      <div id="answers"></div>
-    </div>
-  </div>
-  <div id="reactions"></div>
-  <p class="stage-note">Party Fighter · stage 2 (phone controller) · host test page, the real big screen comes in stage 3</p>
-</main>
+<div id="root"></div>
 <script src="/socket.io/socket.io.js"></script>
 <script type="module">
-  import { $, esc, emit, noteServerTime, secondsLeft, PHASE_LABEL } from '/common.js';
+  import { emit } from '/common.js';
+  import { createHostView } from '/host-view.js';
 
-  const socket = io();
-  let state = null;
-  let hostPrivate = { surveyAnswers: [] };
-  const saved = () => JSON.parse(sessionStorage.getItem('fp-host') || 'null');
+  const params = new URLSearchParams(location.search);
+  const root = document.getElementById('root');
 
-  async function resume() {
-    const s = saved();
-    if (!s) return;
-    const res = await emit(socket, 'host:resume', s);
-    if (res.ok) showGame(res.roomCode);
-    else sessionStorage.removeItem('fp-host');
+  if (params.has('demo')) {
+    // Preview every screen with made-up players: /host?demo or /host?demo=fight
+    const { runDemo } = await import('/host-demo.js');
+    runDemo(createHostView(root), params.get('demo') || 'lobby');
+  } else {
+    const socket = io();
+    const saved = () => JSON.parse(sessionStorage.getItem('fp-host') || 'null');
+
+    const call = async (event, ...args) => {
+      const res = await emit(socket, event, ...args);
+      if (!res.ok) view.toast(res.error);
+      return res;
+    };
+    const view = createHostView(root, {
+      async onCreate() {
+        const res = await emit(socket, 'host:create');
+        if (!res.ok) return view.startError(res.error);
+        sessionStorage.setItem('fp-host', JSON.stringify({ roomCode: res.roomCode, hostToken: res.hostToken }));
+      },
+      onStart: () => call('host:start'),
+      onSkip: () => call('host:skip'),
+      onRestart: () => { view.newSplash(); call('host:restart'); },
+      onKick: (playerId) => call('host:kick', { playerId }),
+      async onClose() {
+        await call('host:close');
+        sessionStorage.removeItem('fp-host');
+        view.render(null);
+      },
+    });
+
+    socket.on('connect', async () => {
+      view.setOnline(true);
+      const s = saved();
+      if (!s) return;
+      const res = await emit(socket, 'host:resume', s);
+      if (!res.ok) { sessionStorage.removeItem('fp-host'); view.render(null); }
+    });
+    socket.on('disconnect', () => view.setOnline(false));
+    socket.on('room:state', (s) => view.render(s));
+    socket.on('room:reaction', ({ playerId, emoji }) => view.reaction(playerId, emoji));
+    socket.on('session:replaced', () => { view.toast('This room was opened in another tab.'); });
+    socket.on('room:closed', () => { sessionStorage.removeItem('fp-host'); view.render(null); });
   }
-  socket.on('connect', resume);
-
-  $('#create').onclick = async () => {
-    const res = await emit(socket, 'host:create');
-    if (!res.ok) return ($('#startError').textContent = res.error);
-    sessionStorage.setItem('fp-host', JSON.stringify({ roomCode: res.roomCode, hostToken: res.hostToken }));
-    showGame(res.roomCode);
-  };
-
-  function showGame(code) {
-    $('#start').hidden = true;
-    $('#game').hidden = false;
-    $('#code').textContent = code;
-  }
-
-  const action = (event) => async () => {
-    const res = await emit(socket, event);
-    $('#error').textContent = res.ok ? '' : res.error;
-  };
-  $('#startBtn').onclick = action('host:start');
-  $('#skipBtn').onclick = action('host:skip');
-  $('#restartBtn').onclick = action('host:restart');
-  $('#closeBtn').onclick = async () => {
-    await action('host:close')();
-    sessionStorage.removeItem('fp-host');
-    location.reload();
-  };
-
-  socket.on('room:state', (s) => {
-    state = s;
-    noteServerTime(s.serverNow);
-    render();
-  });
-  socket.on('host:private', (h) => {
-    hostPrivate = h;
-    render();
-  });
-  socket.on('session:replaced', () => ($('#error').textContent = 'This room was opened in another tab.'));
-  socket.on('room:closed', () => { sessionStorage.removeItem('fp-host'); location.reload(); });
-
-  const nameOf = (id) => state.players.find((p) => p.id === id)?.name ?? '?';
-
-  function render() {
-    if (!state) return;
-    const s = state;
-    $('#joinUrl').textContent = s.joinUrl;
-    $('#joinUrl').href = s.joinUrl;
-    const qrSrc = `/api/rooms/${s.code}/qr.svg?u=${encodeURIComponent(s.joinUrl)}`;
-    if ($('#qr').getAttribute('src') !== qrSrc) $('#qr').src = qrSrc;
-    $('#hostWarn').textContent = s.joinUrl.includes('localhost') ? 'No tunnel or Wi-Fi address yet: only this computer can join.' : '';
-    $('#phase').textContent = PHASE_LABEL[s.phase];
-    $('#count').textContent = `(${s.players.length}/8)`;
-    $('#startBtn').hidden = s.phase !== 'lobby';
-    $('#startBtn').disabled = s.players.length < 2;
-    $('#skipBtn').hidden = s.phase === 'lobby' || s.phase === 'results';
-    $('#restartBtn').hidden = s.phase === 'lobby';
-
-    $('#players').innerHTML = s.players.map((p) => `
-      <span class="chip ${p.connected ? '' : 'off'}">
-        <span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}
-        ${p.isVip ? '<span class="badge">VIP</span>' : ''}
-        ${p.done ? '<span class="done">✓</span>' : ''}
-        ${p.connected ? '' : '<span class="badge">away</span>'}
-        ${s.phase === 'lobby' ? `<button class="secondary" style="min-height:0;padding:2px 8px" data-kick="${esc(p.id)}">✕</button>` : ''}
-      </span>`).join('') || '<span class="muted">Waiting for players to join...</span>';
-    document.querySelectorAll('[data-kick]').forEach((b) => (b.onclick = async () => {
-      const res = await emit(socket, 'host:kick', { playerId: b.dataset.kick });
-      $('#error').textContent = res.ok ? '' : res.error;
-    }));
-
-    const t = s.tournament;
-    $('#tournamentPanel').hidden = !t;
-    if (t) {
-      $('#matches').innerHTML = '<tr><th>#</th><th>Fight</th><th>Status</th><th>Winner</th></tr>' + t.matches.map((m) => `
-        <tr style="${m.index === t.currentIndex ? 'background:#2f2a14' : ''}">
-          <td>${m.index + 1}</td><td>${esc(nameOf(m.a))} vs ${esc(nameOf(m.b))}</td>
-          <td>${m.status}${m.status === 'waiting' ? ` (${m.readyIds.length}/2 ready)` : ''}${m.hp ? fightHtml(m) : ''}</td>
-          <td>${m.winnerId ? `${esc(nameOf(m.winnerId))} (${Math.max(m.hpLeft.a, m.hpLeft.b)} HP left)` : ''}</td>
-        </tr>`).join('');
-      $('#standings').innerHTML = '<tr><th>Player</th><th>W</th><th>L</th><th>HP left</th></tr>' + t.standings.map((x) => `
-        <tr><td>${esc(nameOf(x.playerId))}</td><td>${x.wins}</td><td>${x.losses}</td><td>${x.hpLeft}</td></tr>`).join('');
-    }
-
-    const answers = hostPrivate.surveyAnswers;
-    $('#answersPanel').hidden = answers.length === 0 || s.phase === 'lobby';
-    $('#answers').innerHTML = answers.map((a) => `
-      <p><b>${esc(nameOf(a.authorId))}</b> about <b>${esc(nameOf(a.targetId))}</b>: <span class="muted">${esc(a.question)}</span><br>“${esc(a.answer)}”</p>`).join('');
-  }
-
-  function fightHtml(m) {
-    const side = (id, hp, held) => `<div>${esc(nameOf(id))} <span class="hp"><i style="width:${hp}%"></i></span> ${hp}
-      <span class="held">${held.map(esc).join(' ')}</span></div>`;
-    return side(m.a, m.hp.a, m.held?.a ?? []) + side(m.b, m.hp.b, m.held?.b ?? []);
-  }
-
-  socket.on('room:reaction', ({ playerId, emoji }) => {
-    const el = document.createElement('div');
-    el.innerHTML = `<b>${esc(emoji)}</b> ${esc(nameOf(playerId))}`;
-    $('#reactions').appendChild(el);
-    setTimeout(() => el.remove(), 3000);
-  });
-
-  setInterval(() => {
-    const left = state && secondsLeft(state.deadline);
-    $('#timer').textContent = left == null ? '' : `${left}s`;
-  }, 250);
 </script>
 </body>
 </html>

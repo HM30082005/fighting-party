@@ -3,7 +3,7 @@
 A private Jackbox-style party fighting game. The host's laptop runs the game and shows the
 big screen (stream it on Discord); everyone else plays from their phone by opening a link.
 
-Built so far: **stage 1 (server)** and **stage 2 (phone controller)**. Rounds still use placeholder
+Built so far: **stage 1 (server)**, **stage 2 (phone controller)** and **stage 3 (big screen)**. Rounds still use placeholder
 content (no AI yet) and fights are a simple stand-in (no positions yet), but phones drive the whole
 game: join, every round, a landscape fight gamepad, vibration on hits and automatic rejoin.
 
@@ -43,6 +43,22 @@ official `cloudflared` binary once (or uses one already installed, e.g. `brew in
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
 
+## The big screen (stage 3)
+
+`/host` is what the host's laptop shows and streams on Discord, in the "Arena at sunset" look: an animated
+pixel-art colosseum drawn in code (`packages/server/public/theme/arena.js`), pixel fonts (Press Start 2P and
+VT323, free OFL fonts served from npm packages, so no internet needed), sandstone block buttons and little
+pixel fighters in each player's colour (stand-ins until stage 6 draws the real ones).
+
+- Screens: title menu, lobby (join link, room code tiles, QR code, 8 fighter slots), one screen per round
+  (who's done, timer), tournament (VS screen with health bars and live inputs, standings, up next) and a
+  champion podium. Emoji reactions from phones float up on the left.
+- Everything sits on a fixed 1600x900 stage scaled to the window, so text stays big on a stream.
+  Press **Full screen** on the title menu for the cleanest stream.
+- Host buttons (Skip, New game, Close room) fade out when the mouse stops. Press **H** to pin or hide them.
+- Preview every screen with made-up players: http://localhost:3030/host?demo (or `?demo=fight`, `?demo=results`).
+- Phones get a simpler version of the same look (`/theme/theme.css` plus their own `style.css`).
+
 ## The phone controller (stage 2)
 
 Plain HTML/CSS/JS modules in `packages/controller/public` (no build step), served at `/`.
@@ -76,7 +92,8 @@ Plain HTML/CSS/JS modules in `packages/controller/public` (no build step), serve
 | SQLite (built-in `node:sqlite`): finished games, presets table for stage 10 | `packages/server/src/storage.ts` |
 | Host launcher (`pnpm start`) | `packages/server/src/index.ts` |
 | Phone controller (stage 2) | `packages/controller/public/` |
-| Host test page (replaced by the big screen in stage 3) | `packages/server/public/` |
+| Big screen (stage 3) | `packages/server/public/host.html`, `host-view.js`, `host.css` |
+| Shared look: background, fonts, buttons, pixel figures | `packages/server/public/theme/` |
 
 Rounds: lobby → 1 Create (placeholder fighter) → 2 Roast survey (3 placeholder questions about an
 assigned friend; nobody gets themselves) → 3 Blind draft (pick 3 of 5 placeholder cards) →
