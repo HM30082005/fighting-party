@@ -1,9 +1,11 @@
 import { randomInt } from 'node:crypto';
 import { ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from '@fp/shared';
 import { Room, type RoomOptions } from './Room.ts';
+import type { StubHit } from './stubFight.ts';
 
-export interface RoomManagerOptions extends Omit<RoomOptions, 'onChange'> {
+export interface RoomManagerOptions extends Omit<RoomOptions, 'onChange' | 'onHit'> {
   onChange: (room: Room) => void;
+  onHit?: (room: Room, hit: StubHit) => void;
   /** A room with nobody connected is deleted after this long. */
   roomIdleMs: number;
 }
@@ -25,11 +27,12 @@ export class RoomManager {
       if (tries > 1000) throw new Error('Could not find a free room code');
       code = randomRoomCode();
     }
-    const room = new Room(code, {
+    const room: Room = new Room(code, {
       timings: this.opts.timings,
       random: this.opts.random,
       onGameEnd: this.opts.onGameEnd,
       onChange: (r) => this.opts.onChange(r),
+      onHit: (hit) => this.opts.onHit?.(room, hit),
     });
     this.rooms.set(code, room);
     return room;

@@ -1,0 +1,140 @@
+/* Plain phone styles for stage 2. The "Arena at sunset" look arrives in stage 3. */
+:root {
+  --bg: #14121c; --panel: #221f2e; --panel2: #2e2a3e; --line: #3a3550;
+  --ink: #f4f1ff; --muted: #a49fbf; --accent: #ffcc33; --bad: #ff6b6b; --good: #5ee07a;
+  --me: #ffcc33;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overscroll-behavior: none; }
+body { font: 17px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#app { max-width: 520px; margin: 0 auto; padding: max(12px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom)); }
+h1, h2, h3 { margin: 0.3em 0; }
+h1 { font-size: 30px; }
+p { margin: 0.5em 0; }
+.panel { background: var(--panel); border-radius: 14px; padding: 16px; margin: 12px 0; }
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+.center { text-align: center; }
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.spread { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.error { color: var(--bad); min-height: 1.4em; margin-top: 8px; }
+
+button { font: inherit; font-weight: 800; border: 0; border-radius: 12px; padding: 14px 18px; min-height: 56px;
+  background: var(--accent); color: #1a1500; cursor: pointer; touch-action: manipulation; }
+button.secondary { background: var(--line); color: var(--ink); }
+button.wide { width: 100%; font-size: 20px; }
+button:disabled { opacity: 0.4; }
+button:active:not(:disabled) { transform: translateY(1px); filter: brightness(1.1); }
+label.field { display: block; margin: 14px 0 6px; color: var(--muted); font-size: 15px; }
+input[type=text], textarea { font: inherit; font-size: 18px; width: 100%; padding: 14px; border-radius: 12px;
+  border: 2px solid var(--line); background: #15131f; color: var(--ink); }
+textarea { resize: none; }
+input:focus, textarea:focus { outline: none; border-color: var(--accent); }
+.code-input { text-transform: uppercase; font-size: 30px !important; letter-spacing: 10px; text-align: center; font-weight: 800; }
+
+/* Header on portrait screens */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0 2px; }
+.me { display: flex; align-items: center; gap: 8px; font-weight: 800; min-width: 0; }
+.me span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; flex: none; }
+.timer { font-weight: 900; font-size: 24px; font-variant-numeric: tabular-nums; }
+.timer.low { color: var(--bad); }
+.net { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.net.bad { color: var(--bad); }
+.round { color: var(--muted); font-size: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; }
+
+.swatches { display: flex; gap: 10px; flex-wrap: wrap; }
+.swatch { width: 44px; height: 44px; min-height: 0; padding: 0; border-radius: 50%; border: 3px solid transparent; }
+.swatch.sel { border-color: #fff; box-shadow: 0 0 0 3px var(--bg) inset; }
+.swatch.taken { opacity: 0.2; }
+
+.players { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; background: var(--panel2); }
+.chip.off { opacity: 0.45; }
+.badge { font-size: 12px; padding: 2px 7px; border-radius: 6px; background: var(--line); font-weight: 700; }
+.badge.gold { background: var(--accent); color: #1a1500; }
+
+.photo-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.preview { width: 100%; max-height: 300px; object-fit: contain; border-radius: 12px; background: #000; margin-top: 12px; }
+canvas.pixel { image-rendering: pixelated; image-rendering: crisp-edges; }
+.fighter-card { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+
+.card { display: flex; gap: 12px; align-items: center; border: 3px solid var(--line); border-radius: 14px; padding: 10px;
+  margin: 10px 0; background: var(--panel); cursor: pointer; user-select: none; }
+.card.picked { border-color: var(--accent); background: #2f2a14; }
+.card .icon { width: 72px; height: 72px; flex: none; border-radius: 10px; display: grid; place-items: center; font-size: 38px; background: var(--panel2); }
+.card .body { min-width: 0; }
+.card .name { font-weight: 800; }
+.check { margin-left: auto; font-size: 26px; flex: none; width: 30px; text-align: center; }
+
+table { width: 100%; border-collapse: collapse; }
+td, th { padding: 7px 6px; text-align: left; border-bottom: 1px solid #332f45; }
+tr.mine td { color: var(--accent); font-weight: 800; }
+
+.hpbar { height: 14px; border-radius: 7px; background: #3a1f28; overflow: hidden; }
+.hpbar > div { height: 100%; background: var(--good); transition: width 0.15s; }
+.vs { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; }
+.reactions { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.reactions button { font-size: 28px; padding: 6px 0; min-height: 56px; background: var(--panel2); }
+.ability { border-left: 4px solid var(--accent); padding: 6px 10px; margin: 8px 0; background: var(--panel2); border-radius: 8px; }
+.big-emoji { font-size: 64px; text-align: center; }
+
+/* Reconnect overlay and hit flash */
+#offline { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center;
+  background: rgba(10, 9, 16, 0.85); font-size: 22px; font-weight: 800; }
+#offline[hidden] { display: none; }
+.spinner { width: 42px; height: 42px; border-radius: 50%; border: 5px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+#flash { position: fixed; inset: 0; z-index: 40; pointer-events: none; background: radial-gradient(transparent 40%, rgba(255, 40, 40, 0.75)); opacity: 0; }
+#flash.on { animation: flash 0.35s ease-out; }
+@keyframes flash { from { opacity: 1; } to { opacity: 0; } }
+
+/* ------------------------------------------------------------------ */
+/* Fight gamepad. Always laid out landscape; rotated 90° when the     */
+/* phone is held upright or has rotation lock on.                     */
+/* ------------------------------------------------------------------ */
+body.fighting { overflow: hidden; touch-action: none; }
+body.fighting #app { max-width: none; padding: 0; }
+.pad { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; height: 100dvh; display: grid;
+  grid-template-rows: auto 1fr; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none;
+  background: #100e17; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.pad.rotated { width: 100vh; width: 100dvh; height: 100vw; left: 100vw; transform-origin: top left; transform: rotate(90deg); }
+.pad * { touch-action: none; }
+.pad-top { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center; padding: 8px 14px 0; font-weight: 800; font-size: 14px; }
+.pad-top .hpbar { height: 16px; }
+.pad-top .foe { text-align: right; }
+.pad-top .foe .hpbar > div { margin-left: auto; background: var(--bad); }
+.pad-top .timer { font-size: 22px; text-align: center; }
+.pad-body { position: relative; display: grid; grid-template-columns: 1fr 1.1fr 1.6fr; align-items: end; padding: 0 18px 18px; min-height: 0; }
+.status-strip { align-self: start; justify-self: center; margin-top: 8px; color: var(--muted); font-size: 13px; text-align: center; }
+
+.dpad { position: relative; width: min(46vmin, 220px); aspect-ratio: 1; border-radius: 50%; background: #1f1c2b; border: 3px solid var(--line); align-self: center; }
+.dpad .arrow { position: absolute; width: 34%; height: 34%; display: grid; place-items: center; border-radius: 14px; background: var(--panel2);
+  font-size: 22px; color: var(--muted); pointer-events: none; transition: background 0.05s; }
+.dpad .arrow.on { background: var(--accent); color: #1a1500; }
+.dpad .up { top: 3%; left: 33%; } .dpad .down { bottom: 3%; left: 33%; }
+.dpad .left { left: 3%; top: 33%; } .dpad .right { right: 3%; top: 33%; }
+.dpad .nub { position: absolute; left: 50%; top: 50%; width: 22%; height: 22%; margin: -11% 0 0 -11%; border-radius: 50%; background: var(--line); pointer-events: none; }
+
+.actions { position: relative; justify-self: end; align-self: end; width: min(62vmin, 300px); aspect-ratio: 1.05; }
+.btn { position: absolute; border-radius: 50%; display: grid; place-items: center; font-weight: 900; font-size: 13px; text-transform: uppercase;
+  color: var(--ink); background: var(--panel2); border: 3px solid var(--line); min-height: 0; padding: 0; }
+.btn .glyph { font-size: 26px; line-height: 1; }
+.btn.on { background: var(--accent); color: #1a1500; border-color: #fff; }
+.btn.punch { width: 30%; aspect-ratio: 1; right: 36%; bottom: 0; }
+.btn.kick { width: 30%; aspect-ratio: 1; right: 2%; bottom: 14%; }
+.btn.block { width: 26%; aspect-ratio: 1; right: 70%; bottom: 4%; }
+.btn.ab { width: 25%; aspect-ratio: 1; font-size: 10px; overflow: hidden; }
+.btn.ab0 { right: 70%; bottom: 40%; } .btn.ab1 { right: 40%; bottom: 52%; } .btn.ab2 { right: 6%; bottom: 58%; }
+.btn.ab .ring { position: absolute; inset: -3px; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(rgba(10, 9, 16, 0.78) var(--cd, 0%), transparent 0); }
+.btn.ab .secs { position: absolute; font-size: 20px; font-weight: 900; color: #fff; pointer-events: none; }
+.btn.ab.cooling .glyph { opacity: 0.4; }
+.btn.ab.ready { border-color: var(--accent); }
+.pad .fs { position: absolute; top: 6px; right: 8px; min-height: 0; padding: 4px 10px; font-size: 12px; background: var(--panel2); color: var(--muted); }
+.ab-info { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); width: min(70%, 420px); z-index: 5; pointer-events: none;
+  background: var(--panel); border: 2px solid var(--accent); border-radius: 14px; padding: 12px 14px; font-size: 15px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5); }
+.ab-info[hidden] { display: none; }
+.ab-info > div { margin-top: 6px; }
+.ko[hidden] { display: none; }
+.ko { position: absolute; inset: 0; display: grid; place-items: center; font-size: 48px; font-weight: 900; background: rgba(10, 9, 16, 0.7); pointer-events: none; }

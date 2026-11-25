@@ -3,6 +3,9 @@ import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import {
   type ClientToServerEvents,
+  PLAYER_COLORS,
+  fightInputSchema,
+  reactionSchema,
   type ServerToClientEvents,
   hostKickSchema,
   hostResumeSchema,
@@ -36,6 +39,8 @@ interface SocketData {
 type GameSocket = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, SocketData>;
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
+/** The phone controller (packages/controller), served at / and /c/. */
+const CONTROLLER_DIR = fileURLToPath(new URL('../../controller/public', import.meta.url));
 
 /** Best guess at the laptop's address on the home network, for friends on the same Wi-Fi. */
 export function lanAddress(): string | null {
@@ -83,6 +88,10 @@ export async function createGameServer(options: GameServerOptions = {}) {
     random: options.random ?? Math.random,
     roomIdleMs: options.roomIdleMs ?? 30 * 60_000,
     onChange: markDirty,
+    onHit: (room, { victimId, hit }) => {
+      const sid = room.players.get(victimId)?.socketId;
+      if (sid) io.to(sid).emit('fight:hit', hit);
+    },
     onGameEnd: (summary) => {
       try {
         storage.recordGame(summary);
@@ -93,7 +102,22 @@ export async function createGameServer(options: GameServerOptions = {}) {
   });
 
   await app.register(fastifyStatic, { root: PUBLIC_DIR, index: false });
-  app.get('/', (_req, reply) => reply.sendFile('play.html'));
+  // no-cache: phones always check for a newer controller, so a reload picks up changes.
+  await app.register(fastifyStatic, {
+    root: CONTROLLER_DIR,
+    prefix: '/c/',
+    decorateReply: false,
+    cacheControl: false,
+    setHeaders: (reply) => void reply.header('cache-control', 'no-cache'),
+  });
+  app.get('/', (_req, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html', CONTROLLER_DIR));
+  /** Colours already taken, so the join screen can grey them out. */
+  app.get<{ Params: { code: string } }>('/api/rooms/:code', (req, reply) => {
+    const room = manager.get(req.params.code);
+    if (!room) return reply.code(404).send({ ok: false, error: 'No such room' });
+    const taken = [...room.players.values()].map((p) => p.color.toLowerCase());
+    return { ok: true, code: room.code, phase: room.phase, players: room.players.size, colors: PLAYER_COLORS, taken };
+  });
   app.get('/host', (_req, reply) => reply.sendFile('host.html'));
   app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
   app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
@@ -296,6 +320,32 @@ export async function createGameServer(options: GameServerOptions = {}) {
         else room.unbindSocket(id, socket.id);
         void socket.leave(`room:${room.code}`);
         socket.data = {};
+      }),
+    );
+
+    // Gamepad: no ack and a roomier rate limit, since it carries every press and release.
+    const allowInput = rateLimiter(60, 60);
+    socket.on('player:input', (input: unknown) => {
+      const { roomCode, role, playerId } = socket.data;
+      if (role !== 'player' || !playerId || !roomCode || !allowInput()) return;
+      const parsed = fightInputSchema.safeParse(input);
+      if (!parsed.success) return;
+      manager.get(roomCode)?.input(playerId, parsed.data.button, parsed.data.down);
+    });
+    socket.on('player:releaseAll', () => {
+      const { roomCode, role, playerId } = socket.data;
+      if (role === 'player' && playerId && roomCode) manager.get(roomCode)?.releaseAll(playerId);
+    });
+
+    const allowReaction = rateLimiter(2, 4);
+    socket.on(
+      'player:react',
+      handle((input: unknown) => {
+        const room = requireRoom(socket);
+        if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
+        const { emoji } = parse(reactionSchema, input);
+        if (!allowReaction()) throw new GameError('Easy there!');
+        if (room.hostSocketId) io.to(room.hostSocketId).emit('room:reaction', { playerId: socket.data.playerId, emoji });
       }),
     );
 

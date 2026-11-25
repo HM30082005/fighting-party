@@ -40,6 +40,20 @@ export const DRAFT_OFFERED = 5;
 export const DRAFT_KEEP = 3;
 
 // ---------------------------------------------------------------------------
+// Fight controls (stage 2). The stage 4 fighting core reuses the same buttons.
+// ---------------------------------------------------------------------------
+
+/** Every button on the phone gamepad. ab0-ab2 are the 3 drafted abilities. */
+export const FIGHT_BUTTONS = ['left', 'right', 'up', 'down', 'punch', 'kick', 'block', 'ab0', 'ab1', 'ab2'] as const;
+export type FightButton = (typeof FIGHT_BUTTONS)[number];
+
+export const FIGHT_MAX_HP = 100;
+
+/** Emoji players can send to the big screen between fights. */
+export const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'] as const;
+export type Reaction = (typeof REACTIONS)[number];
+
+// ---------------------------------------------------------------------------
 // Input schemas (validated on the server for every client message)
 // ---------------------------------------------------------------------------
 
@@ -94,6 +108,15 @@ export const draftSubmissionSchema = z.object({
 /** Round 4 (stub): a fighter says they are ready for their match. */
 export const tournamentSubmissionSchema = z.object({ ready: z.literal(true) });
 
+/** One gamepad change: a button pressed (down) or released. Phones send changes only. */
+export const fightInputSchema = z.object({
+  button: z.enum(FIGHT_BUTTONS),
+  down: z.boolean(),
+});
+export type FightInput = z.infer<typeof fightInputSchema>;
+
+export const reactionSchema = z.object({ emoji: z.enum(REACTIONS) });
+
 export const playerSubmitSchema = z.discriminatedUnion('phase', [
   z.object({ phase: z.literal('create'), data: createSubmissionSchema }),
   z.object({ phase: z.literal('survey'), data: surveySubmissionSchema }),
@@ -128,6 +151,10 @@ export interface MatchView {
   winnerId: string | null;
   /** Health left at the end, 0-100, for the standings tie-break. */
   hpLeft: { a: number; b: number } | null;
+  /** Live health while the match is being fought, 0-100. */
+  hp: { a: number; b: number } | null;
+  /** Buttons each fighter is holding right now (so the big screen can show inputs arrive). */
+  held: { a: FightButton[]; b: FightButton[] } | null;
 }
 
 export interface Standing {
@@ -163,6 +190,27 @@ export interface StubCard {
   type: string;
   cooldown: number;
   hint: string;
+  /** Full text, only shown to the owner after they've used it once. */
+  description: string;
+}
+
+/** One of your 3 drafted abilities, as your phone sees it. */
+export interface KitAbility {
+  name: string;
+  type: string;
+  cooldown: number;
+  hint: string;
+  /** Null until you've used it once in a fight. */
+  description: string | null;
+  used: boolean;
+}
+
+/** Your side of the fight you're in right now. */
+export interface FightView {
+  hp: number;
+  opponentHp: number;
+  /** Server epoch ms when each ability (ab0-ab2) is ready again; 0 = ready. */
+  readyAt: number[];
 }
 
 /** What only one player sees. */
@@ -180,6 +228,20 @@ export interface PrivateState {
   draft: { cards: StubCard[]; picks: number[] | null } | null;
   /** Set when this player fights in the current match. */
   match: { index: number; opponentId: string; ready: boolean } | null;
+  /** Your 3 drafted abilities, from the end of the draft onwards. */
+  kit: KitAbility[] | null;
+  /** Set while your match is being fought. */
+  fight: FightView | null;
+  /** Your next match if you're not fighting now. */
+  nextMatch: { index: number; opponentId: string; fightsUntil: number } | null;
+}
+
+/** Sent to the fighter who just got hit, so the phone can vibrate. */
+export interface HitEvent {
+  move: string;
+  damage: number;
+  blocked: boolean;
+  hp: number;
 }
 
 /** Extra data the big screen gets (not shown to players). */
@@ -217,6 +279,11 @@ export interface ClientToServerEvents {
   'player:start': (ack: Ack) => void;
   'player:submit': (input: PlayerSubmitInput, ack: Ack) => void;
   'player:leave': (ack: Ack) => void;
+  /** Gamepad press/release. No ack: it has to be as fast as possible. */
+  'player:input': (input: FightInput) => void;
+  /** Release everything (app went to the background, finger lost). */
+  'player:releaseAll': () => void;
+  'player:react': (input: { emoji: string }, ack: Ack) => void;
 
   'time:ping': (clientNow: number, ack: (serverNow: number) => void) => void;
 }
@@ -229,4 +296,7 @@ export interface ServerToClientEvents {
   'session:replaced': () => void;
   'room:closed': (reason: string) => void;
   'player:kicked': () => void;
+  'fight:hit': (hit: HitEvent) => void;
+  /** An emoji a player sent, for the big screen. */
+  'room:reaction': (r: { playerId: string; emoji: string }) => void;
 }

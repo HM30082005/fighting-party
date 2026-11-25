@@ -7,6 +7,8 @@ import {
   MIN_PLAYERS,
   PLAYER_COLORS,
   type HostState,
+  type FightButton,
+  type KitAbility,
   type MatchView,
   type Phase,
   type PlayerSubmitInput,
@@ -19,6 +21,7 @@ import {
   playerSubmitSchema,
 } from '@fp/shared';
 import { roundRobin, surveyLoop } from './schedule.ts';
+import { StubFight, type StubHit } from './stubFight.ts';
 import {
   STUB_SURVEY_QUESTIONS,
   SURVEY_QUESTIONS_PER_PLAYER,
@@ -34,7 +37,7 @@ export interface Timings {
   draftMs: number;
   /** How long fighters get to press Ready before a match starts anyway. */
   matchReadyMs: number;
-  /** Stub fight length; replaced by the real fight in stage 4. */
+  /** Fight time limit; when it runs out, more health left wins. */
   fightMs: number;
   betweenMatchesMs: number;
   /** A player who drops out of the lobby is removed after this long. */
@@ -45,8 +48,8 @@ export const DEFAULT_TIMINGS: Timings = {
   createMs: 180_000,
   surveyPerQuestionMs: 60_000,
   draftMs: 90_000,
-  matchReadyMs: 20_000,
-  fightMs: 5_000,
+  matchReadyMs: 30_000,
+  fightMs: 60_000,
   betweenMatchesMs: 5_000,
   lobbyDisconnectGraceMs: 120_000,
 };
@@ -85,6 +88,8 @@ export interface RoomOptions {
   /** Called (synchronously) whenever anything clients can see has changed. */
   onChange: (room: Room) => void;
   onGameEnd?: (summary: GameSummary) => void;
+  /** A fight attack landed (the transport tells the victim's phone to vibrate). */
+  onHit?: (hit: StubHit) => void;
 }
 
 export const newToken = () => randomBytes(18).toString('base64url');
@@ -117,6 +122,9 @@ export class Room {
   private draftPicks = new Map<string, number[]>();
   private matches: Match[] = [];
   private currentMatch: number | null = null;
+  private fight: StubFight | null = null;
+  /** Which of their 3 abilities each player has used at least once this game. */
+  private abilityUsed = new Map<string, boolean[]>();
 
   constructor(
     readonly code: string,
@@ -183,6 +191,7 @@ export class Room {
     p.socketId = null;
     p.connected = false;
     p.disconnectedAt = Date.now();
+    this.fight?.releaseAll(playerId);
     this.touch();
   }
 
@@ -298,6 +307,46 @@ export class Room {
     if (this.phase !== 'tournament' && this.everyoneDone()) this.finishPhase();
   }
 
+  /** A gamepad press or release from a fighter in the current match. Ignored otherwise. */
+  input(playerId: string, button: FightButton, down: boolean): void {
+    if (this.closed || this.phase !== 'tournament' || !this.fight) return;
+    if (this.current()?.status !== 'fighting') return;
+    const hit = this.fight.input(playerId, button, down);
+    if (hit && hit.abilitySlot !== null) {
+      const used = this.abilityUsed.get(playerId) ?? [false, false, false];
+      used[hit.abilitySlot] = true;
+      this.abilityUsed.set(playerId, used);
+    }
+    this.touch();
+    if (hit) this.opts.onHit?.(hit);
+    if (this.fight.over) this.endFight();
+  }
+
+  releaseAll(playerId: string): void {
+    if (!this.fight?.side(playerId)) return;
+    this.fight.releaseAll(playerId);
+    this.touch();
+  }
+
+  /** The 3 abilities a player drafted (available from the tournament on). */
+  kit(playerId: string): KitAbility[] | null {
+    const picks = this.draftPicks.get(playerId);
+    const cards = this.draftCards.get(playerId);
+    if (!picks || !cards) return null;
+    const used = this.abilityUsed.get(playerId) ?? [];
+    return picks.map((i, slot) => {
+      const c = cards[i]!;
+      return {
+        name: c.name,
+        type: c.type,
+        cooldown: c.cooldown,
+        hint: c.hint,
+        used: !!used[slot],
+        description: used[slot] ? c.description : null,
+      };
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Phase machine
   // -------------------------------------------------------------------------
@@ -400,18 +449,22 @@ export class Room {
   private beginFight(): void {
     const m = this.current()!;
     m.status = 'fighting';
+    this.fight = new StubFight(m.a, m.b, (id) => (this.kit(id) ?? []).map((k) => k.cooldown));
     this.setDeadline(this.opts.timings.fightMs);
     this.touch();
   }
 
-  /** Stub result until stage 4 adds real fights: a coin flip and a random health left. */
+  /** KO or time up: more health left wins; a draw is a coin flip. */
   private endFight(): void {
     const m = this.current()!;
-    const aWins = this.opts.random() < 0.5;
-    const left = 1 + Math.floor(this.opts.random() * 100);
+    const f = this.fight;
+    const hpA = f?.a.hp ?? 100;
+    const hpB = f?.b.hp ?? 100;
+    const aWins = hpA === hpB ? this.opts.random() < 0.5 : hpA > hpB;
     m.status = 'done';
     m.winnerId = aWins ? m.a : m.b;
-    m.hpLeft = aWins ? { a: left, b: 0 } : { a: 0, b: left };
+    m.hpLeft = { a: hpA, b: hpB };
+    this.fight = null;
     this.setDeadline(this.opts.timings.betweenMatchesMs);
     this.touch();
   }
@@ -473,6 +526,8 @@ export class Room {
     this.draftPicks.clear();
     this.matches = [];
     this.currentMatch = null;
+    this.fight = null;
+    this.abilityUsed.clear();
   }
 
   private touch(): void {
@@ -530,6 +585,11 @@ export class Room {
           readyIds: [...m.ready],
           winnerId: m.winnerId,
           hpLeft: m.hpLeft,
+          hp: index === this.currentMatch && this.fight ? { a: this.fight.a.hp, b: this.fight.b.hp } : null,
+          held:
+            index === this.currentMatch && this.fight
+              ? { a: [...this.fight.a.held], b: [...this.fight.b.held] }
+              : null,
         })),
       };
     }
@@ -572,7 +632,28 @@ export class Room {
       match: inMatch
         ? { index: this.currentMatch!, opponentId: m.a === playerId ? m.b : m.a, ready: m.ready.has(playerId) }
         : null,
+      kit: this.phase === 'tournament' || this.phase === 'results' ? this.kit(playerId) : null,
+      fight: inMatch && this.fight ? this.fightView(playerId) : null,
+      nextMatch: this.phase === 'tournament' && !inMatch ? this.nextMatchFor(playerId) : null,
     };
+  }
+
+  private fightView(playerId: string) {
+    const f = this.fight!;
+    const me = f.side(playerId)!;
+    return { hp: me.hp, opponentHp: f.other(playerId).hp, readyAt: [...me.readyAt] };
+  }
+
+  private nextMatchFor(playerId: string) {
+    const from = this.currentMatch ?? 0;
+    for (let i = from; i < this.matches.length; i++) {
+      const m = this.matches[i]!;
+      if (m.status === 'done' || (i === from && m.status !== 'waiting')) continue;
+      if (m.a === playerId || m.b === playerId) {
+        return { index: i, opponentId: m.a === playerId ? m.b : m.a, fightsUntil: i - from };
+      }
+    }
+    return null;
   }
 
   hostState(): HostState {

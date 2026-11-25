@@ -1,0 +1,249 @@
+// Landscape fight gamepad: D-pad under the left thumb, punch/kick/block plus 3 abilities under the right.
+// Sends only changes (press and release). If the phone is upright or rotation-locked, the whole pad is
+// rotated 90° so it still works held sideways.
+import * as haptics from './haptics.js';
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const TYPE_GLYPH = { melee: '👊', projectile: '☄️', defence: '🛡️', movement: '💨', ultimate: '⭐', zone: '🪤', support: '💚' };
+export const glyphFor = (type) => TYPE_GLYPH[String(type).toLowerCase().replace(/[^a-z]/g, '')] ?? '✨';
+
+/**
+ * @param {HTMLElement} root
+ * @param {{ send: (button: string, down: boolean) => void, releaseAll: () => void, serverNow: () => number }} io
+ */
+export function mountGamepad(root, io) {
+  root.innerHTML = `
+    <div class="pad" id="pad">
+      <div class="pad-top">
+        <div class="mine"><div class="spread"><span id="gpMe"></span><span id="gpMeHp"></span></div><div class="hpbar"><div id="gpMeBar"></div></div></div>
+        <div class="timer" id="gpTimer"></div>
+        <div class="foe"><div class="spread"><span id="gpFoeHp"></span><span id="gpFoe"></span></div><div class="hpbar"><div id="gpFoeBar"></div></div></div>
+      </div>
+      <div class="pad-body">
+        <div class="dpad" id="dpad">
+          <div class="arrow up">▲</div><div class="arrow down">▼</div><div class="arrow left">◀</div><div class="arrow right">▶</div>
+          <div class="nub"></div>
+        </div>
+        <div class="status-strip" id="gpStatus"></div>
+        <div class="actions">
+          <button class="btn ab ab0" data-b="ab0"><span class="glyph"></span><span class="ring"></span><span class="secs"></span></button>
+          <button class="btn ab ab1" data-b="ab1"><span class="glyph"></span><span class="ring"></span><span class="secs"></span></button>
+          <button class="btn ab ab2" data-b="ab2"><span class="glyph"></span><span class="ring"></span><span class="secs"></span></button>
+          <button class="btn block" data-b="block"><span class="glyph">🛡</span>block</button>
+          <button class="btn punch" data-b="punch"><span class="glyph">👊</span>punch</button>
+          <button class="btn kick" data-b="kick"><span class="glyph">🦵</span>kick</button>
+        </div>
+      </div>
+      <div class="ab-info" id="gpInfo" hidden></div>
+      <div class="ko" id="gpKo" hidden></div>
+    </div>`;
+  const pad = root.querySelector('#pad');
+  document.body.classList.add('fighting');
+
+  const held = new Set();
+  const press = (b) => {
+    if (held.has(b)) return;
+    held.add(b);
+    haptics.tick();
+    io.send(b, true);
+    paint();
+  };
+  const release = (b) => {
+    if (!held.has(b)) return;
+    held.delete(b);
+    io.send(b, false);
+    paint();
+  };
+  const releaseEverything = () => {
+    if (held.size === 0) return;
+    held.clear();
+    io.releaseAll();
+    paint();
+  };
+
+  function paint() {
+    pad.querySelectorAll('.arrow').forEach((el) => el.classList.toggle('on', held.has(el.classList[1])));
+    pad.querySelectorAll('[data-b]').forEach((el) => el.classList.toggle('on', held.has(el.dataset.b)));
+  }
+
+  // --- rotation: lay the pad out landscape whatever the phone does ---
+  const rotate = () => pad.classList.toggle('rotated', innerHeight > innerWidth);
+  rotate();
+  addEventListener('resize', rotate);
+
+  // --- D-pad: one finger, direction from the vector to the centre (slide between directions) ---
+  const dpad = pad.querySelector('#dpad');
+  let dpadPointer = null;
+  const DIRS = ['up', 'down', 'left', 'right'];
+  function dpadAt(e) {
+    const r = dpad.getBoundingClientRect();
+    let dx = e.clientX - (r.left + r.width / 2);
+    let dy = e.clientY - (r.top + r.height / 2);
+    if (pad.classList.contains('rotated')) [dx, dy] = [dy, -dx]; // screen -> pad coordinates
+    const radius = Math.min(r.width, r.height) / 2;
+    const want = new Set();
+    if (Math.hypot(dx, dy) > radius * 0.18) {
+      const angle = Math.atan2(dy, dx); // 0 = right, +90° = down
+      const deg = (angle * 180) / Math.PI;
+      // 8 sectors: diagonals press both (e.g. jump + right).
+      if (deg > -67.5 && deg < 67.5) want.add('right');
+      if (deg > 112.5 || deg < -112.5) want.add('left');
+      if (deg > 22.5 && deg < 157.5) want.add('down');
+      if (deg < -22.5 && deg > -157.5) want.add('up');
+    }
+    for (const d of DIRS) (want.has(d) ? press : release)(d);
+  }
+  const dpadEnd = (e) => {
+    if (e.pointerId !== dpadPointer) return;
+    dpadPointer = null;
+    DIRS.forEach(release);
+  };
+  dpad.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    dpadPointer = e.pointerId;
+    dpad.setPointerCapture(e.pointerId);
+    dpadAt(e);
+  });
+  dpad.addEventListener('pointermove', (e) => e.pointerId === dpadPointer && dpadAt(e));
+  dpad.addEventListener('pointerup', dpadEnd);
+  dpad.addEventListener('pointercancel', dpadEnd);
+  dpad.addEventListener('lostpointercapture', dpadEnd);
+
+  // --- ability info: press and hold an ability button to see what it does ---
+  const info = pad.querySelector('#gpInfo');
+  let infoFor = null;
+  function showInfo(slot) {
+    const k = kit[slot];
+    if (!k) return;
+    infoFor = slot;
+    info.innerHTML = `<b>${esc(glyphFor(k.type))} ${esc(k.name)}</b> <span class="badge">${esc(k.type)}</span> <span class="badge">⏱ ${k.cooldown}s</span>
+      <div>${k.description ? esc(k.description) : `${esc(k.hint)}<div class="muted small">Use it once to find out what it really does.</div>`}</div>`;
+    info.hidden = false;
+  }
+  let infoTimer = 0;
+  function hideInfo(slot) {
+    if (slot !== undefined && slot !== infoFor) return;
+    clearTimeout(infoTimer);
+    infoFor = null;
+    info.hidden = true;
+  }
+  /** Show the card for a few seconds (when the browser cut the hold short). */
+  function flashInfo(slot) {
+    showInfo(slot);
+    clearTimeout(infoTimer);
+    infoTimer = setTimeout(() => hideInfo(slot), 2500);
+  }
+
+  // --- buttons: each finger owns the button it pressed until it lifts ---
+  pad.querySelectorAll('[data-b]').forEach((el) => {
+    const b = el.dataset.b;
+    const slot = b.startsWith('ab') ? Number(b[2]) : null;
+    let owner = null;
+    let holdTimer = 0;
+    let downAt = 0;
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      owner = e.pointerId;
+      downAt = performance.now();
+      try { el.setPointerCapture(e.pointerId); } catch { /* finger already gone */ }
+      press(b);
+      if (slot !== null) {
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => showInfo(slot), 350);
+      }
+    });
+    const end = (e) => {
+      if (e.pointerId !== owner) return;
+      owner = null;
+      clearTimeout(holdTimer);
+      if (slot !== null) {
+        // Some phones cancel a long touch themselves (their own long-press gesture).
+        // Then keep the card up for a moment instead of losing it.
+        if (e.type !== 'pointerup' && performance.now() - downAt > 250) flashInfo(slot);
+        else hideInfo(slot);
+      }
+      release(b);
+    };
+    // Long-press menus (Android, desktop browsers emulating touch) also open the card.
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (slot !== null) flashInfo(slot);
+    });
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('lostpointercapture', end);
+  });
+  pad.addEventListener('contextmenu', (e) => e.preventDefault());
+  // iOS: stop pinch / double-tap zoom and the rubber-band scroll while fighting.
+  const stop = (e) => e.preventDefault();
+  pad.addEventListener('touchstart', stop, { passive: false });
+  pad.addEventListener('touchmove', stop, { passive: false });
+  pad.addEventListener('gesturestart', stop);
+
+  // Let go of everything if the app goes to the background mid-press.
+  const onHide = () => document.visibilityState === 'hidden' && releaseEverything();
+  document.addEventListener('visibilitychange', onHide);
+  addEventListener('blur', releaseEverything);
+
+  // --- state from the server ---
+  let fight = null;
+  let kit = [];
+  function update(view) {
+    fight = view.fight;
+    kit = view.kit ?? [];
+    pad.querySelector('#gpMe').textContent = view.meName;
+    pad.querySelector('#gpFoe').textContent = view.foeName;
+    if (fight) {
+      pad.querySelector('#gpMeHp').textContent = fight.hp;
+      pad.querySelector('#gpFoeHp').textContent = fight.opponentHp;
+      pad.querySelector('#gpMeBar').style.width = `${fight.hp}%`;
+      pad.querySelector('#gpFoeBar').style.width = `${fight.opponentHp}%`;
+    }
+    kit.forEach((k, i) => {
+      const el = pad.querySelector(`.ab${i}`);
+      el.querySelector('.glyph').textContent = glyphFor(k.type);
+      el.setAttribute('aria-label', k.name);
+    });
+    pad.querySelector('#gpStatus').textContent = view.status ?? '';
+    const ko = pad.querySelector('#gpKo');
+    ko.hidden = !view.ko;
+    ko.textContent = view.ko ?? '';
+    if (view.ko) releaseEverything();
+  }
+
+  // Cooldown rings, animated locally from the server's "ready at" times.
+  let raf = 0;
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    if (!fight) return;
+    const now = io.serverNow();
+    kit.forEach((k, i) => {
+      const el = pad.querySelector(`.ab${i}`);
+      const left = Math.max(0, (fight.readyAt[i] ?? 0) - now);
+      const frac = Math.min(1, left / (k.cooldown * 1000));
+      el.style.setProperty('--cd', `${(frac * 100).toFixed(1)}%`);
+      el.classList.toggle('cooling', left > 0);
+      el.classList.toggle('ready', left === 0);
+      el.querySelector('.secs').textContent = left > 0 ? Math.ceil(left / 1000) : '';
+    });
+  }
+  frame();
+
+  function setTimer(text, low) {
+    const t = pad.querySelector('#gpTimer');
+    t.textContent = text;
+    t.classList.toggle('low', !!low);
+  }
+
+  function unmount() {
+    cancelAnimationFrame(raf);
+    releaseEverything();
+    removeEventListener('resize', rotate);
+    removeEventListener('blur', releaseEverything);
+    document.removeEventListener('visibilitychange', onHide);
+    document.body.classList.remove('fighting');
+    root.innerHTML = '';
+  }
+
+  return { update, setTimer, unmount };
+}

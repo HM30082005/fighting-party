@@ -10,13 +10,20 @@
     .qr { width: 180px; height: 180px; background: #fff; border-radius: 8px; padding: 6px; }
     .timer { font-size: 40px; font-weight: 800; }
     .done { color: var(--good); }
+    .hp { display: inline-block; width: 90px; height: 10px; background: #3a1f28; border-radius: 5px; overflow: hidden; vertical-align: middle; }
+    .hp > i { display: block; height: 100%; background: var(--good); }
+    .held { font-size: 12px; color: var(--accent); }
+    #reactions { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column-reverse; gap: 6px; pointer-events: none; }
+    #reactions div { background: var(--panel); border-radius: 999px; padding: 6px 14px; animation: rise 3s ease-out forwards; }
+    #reactions b { font-size: 26px; vertical-align: middle; }
+    @keyframes rise { 0% { opacity: 0; transform: translateY(20px); } 10%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; } }
   </style>
 </head>
 <body>
 <main>
   <div id="start" class="panel">
     <h1>Party Fighter</h1>
-    <p class="muted">Stage 1 host test page. The real big screen arrives in stage 3.</p>
+    <p class="muted">Host test page. The real big screen arrives in stage 3.</p>
     <button id="create">Create room</button>
     <div class="error" id="startError"></div>
   </div>
@@ -63,7 +70,8 @@
       <div id="answers"></div>
     </div>
   </div>
-  <p class="stage-note">Party Fighter · stage 1 (server)</p>
+  <div id="reactions"></div>
+  <p class="stage-note">Party Fighter · stage 2 (phone controller) · host test page, the real big screen comes in stage 3</p>
 </main>
 <script src="/socket.io/socket.io.js"></script>
 <script type="module">
@@ -157,7 +165,7 @@
       $('#matches').innerHTML = '<tr><th>#</th><th>Fight</th><th>Status</th><th>Winner</th></tr>' + t.matches.map((m) => `
         <tr style="${m.index === t.currentIndex ? 'background:#2f2a14' : ''}">
           <td>${m.index + 1}</td><td>${esc(nameOf(m.a))} vs ${esc(nameOf(m.b))}</td>
-          <td>${m.status}${m.status === 'waiting' ? ` (${m.readyIds.length}/2 ready)` : ''}</td>
+          <td>${m.status}${m.status === 'waiting' ? ` (${m.readyIds.length}/2 ready)` : ''}${m.hp ? fightHtml(m) : ''}</td>
           <td>${m.winnerId ? `${esc(nameOf(m.winnerId))} (${Math.max(m.hpLeft.a, m.hpLeft.b)} HP left)` : ''}</td>
         </tr>`).join('');
       $('#standings').innerHTML = '<tr><th>Player</th><th>W</th><th>L</th><th>HP left</th></tr>' + t.standings.map((x) => `
@@ -169,6 +177,19 @@
     $('#answers').innerHTML = answers.map((a) => `
       <p><b>${esc(nameOf(a.authorId))}</b> about <b>${esc(nameOf(a.targetId))}</b>: <span class="muted">${esc(a.question)}</span><br>“${esc(a.answer)}”</p>`).join('');
   }
+
+  function fightHtml(m) {
+    const side = (id, hp, held) => `<div>${esc(nameOf(id))} <span class="hp"><i style="width:${hp}%"></i></span> ${hp}
+      <span class="held">${held.map(esc).join(' ')}</span></div>`;
+    return side(m.a, m.hp.a, m.held?.a ?? []) + side(m.b, m.hp.b, m.held?.b ?? []);
+  }
+
+  socket.on('room:reaction', ({ playerId, emoji }) => {
+    const el = document.createElement('div');
+    el.innerHTML = `<b>${esc(emoji)}</b> ${esc(nameOf(playerId))}`;
+    $('#reactions').appendChild(el);
+    setTimeout(() => el.remove(), 3000);
+  });
 
   setInterval(() => {
     const left = state && secondsLeft(state.deadline);

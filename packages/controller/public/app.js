@@ -1,0 +1,621 @@
+// Phone controller: one screen per round, the landscape gamepad for fights, and automatic rejoin.
+import { glyphFor, mountGamepad } from './gamepad.js';
+import * as haptics from './haptics.js';
+
+const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'];
+const MAKE_SOMETHING_UP = [
+  'They once tried to microwave a whole watermelon.',
+  'Says "trust me" right before every bad idea.',
+  'A rubber chicken, swung with terrifying skill.',
+  'Fell asleep at their own birthday party.',
+  'Would buy a castle and then lose the keys.',
+  'Thinks they can talk their way out of a parking ticket. They cannot.',
+  'Their search history is 90% "is it normal to".',
+];
+const ROUND_LABEL = { lobby: 'Lobby', create: 'Round 1 · Create', survey: 'Round 2 · Roast survey', draft: 'Round 3 · Blind draft', tournament: 'Round 4 · Tournament', results: 'Results' };
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const app = $('#app');
+
+// ---------------------------------------------------------------------------
+// Connection, session and clock
+// ---------------------------------------------------------------------------
+
+const params = new URLSearchParams(location.search);
+const urlRoom = (params.get('room') || '').toUpperCase();
+
+const socket = io({
+  // Reconnect quickly after a locked screen or a network switch (Wi-Fi to mobile data).
+  reconnectionDelay: 300,
+  reconnectionDelayMax: 2000,
+  timeout: 8000,
+});
+
+window.__fp = { socket }; // handy when debugging from the browser console
+
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* private mode */ } },
+};
+const session = () => store.get('fp-session');
+
+function emit(event, ...args) {
+  return new Promise((resolve) =>
+    socket.timeout(8000).emit(event, ...args, (err, res) => resolve(err ? { ok: false, error: 'No answer from the host. Check your connection.' } : res)),
+  );
+}
+
+let skew = 0; // server clock minus ours
+const serverNow = () => Date.now() + skew;
+let rtt = null;
+async function measure() {
+  if (!socket.connected) return;
+  const t0 = Date.now();
+  socket.timeout(4000).emit('time:ping', t0, (err, server) => {
+    if (err) return;
+    const t1 = Date.now();
+    rtt = t1 - t0;
+    skew = server + rtt / 2 - t1;
+    paintNet();
+  });
+}
+setInterval(measure, 5000);
+
+let pub = null; // public room state
+let me = null; // private state
+let joined = false;
+let joinMessage = '';
+
+// --- rejoin after a locked screen, refresh or dropped connection ---
+let offlineTimer = null;
+socket.on('connect', async () => {
+  clearTimeout(offlineTimer);
+  $('#offline').hidden = true;
+  measure();
+  const s = session();
+  if (!s) return render();
+  if (urlRoom && urlRoom !== s.roomCode) {
+    store.del('fp-session');
+    return render();
+  }
+  const res = await emit('player:resume', s);
+  if (res.ok) {
+    joined = true;
+    keepAwake();
+  } else {
+    store.del('fp-session');
+    leaveGame(res.error);
+  }
+  render();
+});
+socket.on('disconnect', () => {
+  // Only show the overlay if it takes more than a moment.
+  clearTimeout(offlineTimer);
+  offlineTimer = setTimeout(() => { if (joined) $('#offline').hidden = false; }, 800);
+  rtt = null;
+  paintNet();
+});
+socket.io.on('reconnect_attempt', (n) => ($('#offlineWhy').textContent = n > 3 ? `Try ${n}. Is the host's laptop still on?` : ''));
+// Back from a locked screen: reconnect now instead of waiting for the backoff timer.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (!socket.connected) socket.connect();
+  else measure();
+  keepAwake();
+});
+addEventListener('pageshow', (e) => e.persisted && !socket.connected && socket.connect());
+addEventListener('online', () => !socket.connected && socket.connect());
+
+socket.on('room:state', (s) => {
+  pub = s;
+  render();
+});
+socket.on('player:private', (p) => {
+  me = p;
+  render();
+});
+socket.on('fight:hit', (h) => haptics.hit(h.damage, h.blocked));
+socket.on('session:replaced', () => leaveGame('You opened the game on another tab or phone.', false));
+socket.on('player:kicked', () => { store.del('fp-session'); leaveGame('The host removed you from the room.'); });
+socket.on('room:closed', (why) => { store.del('fp-session'); leaveGame(why); });
+
+function leaveGame(msg, clear = true) {
+  joined = false;
+  me = null;
+  pub = null;
+  joinMessage = msg || '';
+  if (clear) store.del('fp-session');
+  render();
+}
+
+// Keep the screen on during a game so phones don't lock mid-round (where supported).
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if (joined && 'wakeLock' in navigator && !wakeLock && document.visibilityState === 'visible') {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => (wakeLock = null));
+    }
+  } catch { /* not allowed yet; retried on the next tap */ }
+}
+addEventListener('pointerdown', keepAwake, { passive: true });
+
+// ---------------------------------------------------------------------------
+// Screens
+// ---------------------------------------------------------------------------
+
+let screen = null; // { key, update?, unmount?, timer? }
+const nameOf = (id) => pub?.players.find((p) => p.id === id)?.name ?? '?';
+const colorOf = (id) => pub?.players.find((p) => p.id === id)?.color ?? '#888';
+const self = () => pub?.players.find((p) => p.id === me?.playerId);
+
+function screenKey() {
+  if (!joined) return 'join';
+  // Wait until both views describe the same round (they arrive as two messages).
+  if (!pub || !me || me.phase !== pub.phase) return 'loading';
+  switch (pub.phase) {
+    case 'survey': {
+      const idx = me.survey?.answers.findIndex((a) => a === null) ?? -1;
+      return idx === -1 ? 'survey-done' : `survey-${idx}`;
+    }
+    case 'draft':
+      return me.draft?.picks ? 'draft-locked' : 'draft';
+    case 'create':
+      return me.create?.submitted ? 'create-done' : 'create';
+    case 'tournament': {
+      const m = pub.tournament?.matches[pub.tournament.currentIndex];
+      if (me.match && m && m.status !== 'waiting') return `fight-${me.match.index}`;
+      if (me.match) return `ready-${me.match.index}`;
+      return 'between';
+    }
+    default:
+      return pub.phase;
+  }
+}
+
+const SCREENS = {
+  join: joinScreen,
+  loading: () => portrait('<p class="muted center">Joining…</p>'),
+  lobby: lobbyScreen,
+  create: createScreen,
+  'create-done': createDoneScreen,
+  'survey-done': () => portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>All done!</h2><p class="muted">Waiting for everyone else to finish roasting.</p></div>`),
+  draft: draftScreen,
+  'draft-locked': draftLockedScreen,
+  between: betweenScreen,
+  results: resultsScreen,
+};
+
+function render() {
+  const key = screenKey();
+  if (!screen || screen.key !== key) {
+    screen?.unmount?.();
+    app.innerHTML = '';
+    const make = SCREENS[key] ?? (key.startsWith('survey-') ? surveyScreen : key.startsWith('fight-') ? fightScreen : key.startsWith('ready-') ? readyScreen : null);
+    screen = { key, ...(make ? make() ?? {} : {}) };
+    window.scrollTo(0, 0);
+  }
+  screen.update?.();
+  paintHeader();
+  tickTimer();
+}
+
+/** Portrait layout with the shared header. Returns nothing; screens fill #body. */
+function portrait(bodyHtml) {
+  app.innerHTML = `
+    <div class="top">
+      <div class="me"><span class="dot" id="hdrDot"></span><span id="hdrName"></span></div>
+      <div class="timer" id="hdrTimer"></div>
+    </div>
+    <div class="spread"><div class="round" id="hdrRound"></div><div class="net" id="hdrNet"></div></div>
+    <div id="body">${bodyHtml}</div>
+    <div class="error" id="err"></div>`;
+}
+
+function paintHeader() {
+  if (!$('#hdrName') || !me || !pub) return paintNet();
+  $('#hdrName').textContent = me.name;
+  $('#hdrDot').style.background = self()?.color ?? '#888';
+  $('#hdrRound').textContent = `${ROUND_LABEL[pub.phase]} · ${pub.code}`;
+  paintNet();
+}
+
+function paintNet() {
+  const el = $('#hdrNet');
+  if (!el) return;
+  el.textContent = !socket.connected ? '● offline' : rtt == null ? '● connected' : `● ${rtt} ms`;
+  el.classList.toggle('bad', !socket.connected || (rtt ?? 0) > 300);
+}
+
+function tickTimer() {
+  const left = pub?.deadline ? Math.max(0, Math.ceil((pub.deadline - serverNow()) / 1000)) : null;
+  const text = left == null ? '' : left >= 60 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : `${left}s`;
+  if (screen?.timer) screen.timer(text, left != null && left <= 10);
+  const t = $('#hdrTimer');
+  if (t) {
+    t.textContent = text;
+    t.classList.toggle('low', left != null && left <= 10);
+  }
+}
+setInterval(tickTimer, 250);
+
+function showError(res) {
+  const el = $('#err');
+  if (el) el.textContent = res.ok ? '' : res.error;
+  return res.ok;
+}
+
+async function submit(phase, data) {
+  return showError(await emit('player:submit', { phase, data }));
+}
+
+// --- Join -------------------------------------------------------------------
+
+function joinScreen() {
+  const s = session();
+  app.innerHTML = `
+    <h1>Party Fighter</h1>
+    <div class="panel">
+      <label class="field" for="room">Room code</label>
+      <input type="text" id="room" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="ABCD" />
+      <label class="field" for="name">Your name</label>
+      <input type="text" id="name" maxlength="16" autocomplete="nickname" placeholder="Name" />
+      <label class="field">Colour</label>
+      <div class="swatches" id="swatches"></div>
+      <div style="height:18px"></div>
+      <button class="wide" id="join">Join</button>
+      <div class="error" id="err">${esc(joinMessage)}</div>
+    </div>
+    <p class="muted small center">Tip: keep this page open. If your screen locks, you'll jump straight back in.</p>`;
+  const room = $('#room');
+  room.value = urlRoom || s?.roomCode || '';
+  $('#name').value = store.get('fp-name') || '';
+  let color = store.get('fp-color');
+  let info = null;
+
+  async function loadRoom() {
+    const code = room.value.trim().toUpperCase();
+    info = null;
+    if (code.length === 4) {
+      try {
+        const r = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
+        info = r.ok ? await r.json() : null;
+        $('#err').textContent = r.ok ? (info.phase !== 'lobby' ? 'That game has already started. Wait for the next one!' : '') : `No room with code ${code}. Check the big screen!`;
+      } catch { /* offline: the join call will say so */ }
+    }
+    paintSwatches();
+  }
+  function paintSwatches() {
+    const colors = info?.colors ?? ['#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#1abc9c', '#ff6fb5'];
+    const taken = new Set(info?.taken ?? []);
+    if (!color || taken.has(color.toLowerCase())) color = colors.find((c) => !taken.has(c.toLowerCase()));
+    $('#swatches').innerHTML = colors.map((c) => `<button class="swatch ${c === color ? 'sel' : ''} ${taken.has(c.toLowerCase()) ? 'taken' : ''}"
+      style="background:${c}" data-c="${c}" aria-label="colour ${c}" ${taken.has(c.toLowerCase()) ? 'disabled' : ''}></button>`).join('');
+    app.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => { color = b.dataset.c; paintSwatches(); }));
+  }
+  room.addEventListener('input', () => {
+    room.value = room.value.toUpperCase().replace(/[^A-Z]/g, '');
+    loadRoom();
+  });
+  loadRoom();
+  if (room.value) $('#name').focus();
+
+  $('#join').onclick = async () => {
+    const name = $('#name').value.trim();
+    if (!name) return ($('#err').textContent = 'Type your name first.');
+    store.set('fp-name', name);
+    store.set('fp-color', color);
+    $('#join').disabled = true;
+    const res = await emit('player:join', { roomCode: room.value.trim().toUpperCase(), name, color });
+    $('#join').disabled = false;
+    if (!res.ok) return ($('#err').textContent = res.error);
+    store.set('fp-session', { roomCode: res.roomCode, sessionToken: res.sessionToken });
+    joined = true;
+    joinMessage = '';
+    keepAwake();
+    render();
+  };
+}
+
+// --- Lobby ------------------------------------------------------------------
+
+function lobbyScreen() {
+  portrait(`
+    <div class="panel center" id="youCard"><div class="big-emoji">🥊</div><h2>You're in!</h2><p class="muted" id="lobbyMsg"></p>
+      <button class="wide" id="vipStart" hidden>Everybody's in!</button></div>
+    <div class="panel"><h3>Players <span class="muted" id="count"></span></h3><div class="players" id="players"></div></div>
+    <button class="secondary wide" id="leave">Leave room</button>`);
+  $('#vipStart').onclick = async () => showError(await emit('player:start'));
+  $('#leave').onclick = async () => {
+    await emit('player:leave');
+    leaveGame('');
+  };
+  return {
+    update() {
+      const vip = self()?.isVip;
+      const enough = pub.players.length >= 2;
+      $('#vipStart').hidden = !vip;
+      $('#vipStart').disabled = !enough;
+      $('#lobbyMsg').textContent = vip
+        ? enough ? "You're the VIP: start when everyone is in." : "You're the VIP. Waiting for at least one more player…"
+        : 'Waiting for the VIP or the host to start…';
+      $('#youCard').style.borderTop = `6px solid ${self()?.color ?? '#888'}`;
+      $('#count').textContent = `(${pub.players.length}/8)`;
+      $('#players').innerHTML = pub.players.map((p) => `<span class="chip ${p.connected ? '' : 'off'}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}${p.isVip ? ' <span class="badge gold">VIP</span>' : ''}</span>`).join('');
+    },
+  };
+}
+
+// --- Round 1: create ----------------------------------------------------------
+
+function createScreen() {
+  portrait(`
+    <div class="panel">
+      <h2>Make your fighter</h2>
+      <p class="muted">Take or pick a photo of a person, full body if you can.</p>
+      <div class="photo-btns">
+        <button id="takePhoto">📷 Take photo</button>
+        <button id="uploadPhoto" class="secondary">🖼️ Upload</button>
+      </div>
+      <input type="file" id="cam" accept="image/*" capture="user" hidden />
+      <input type="file" id="file" accept="image/*" hidden />
+      <img id="preview" class="preview" alt="Your photo" hidden />
+      <div style="height:12px"></div>
+      <button class="wide" id="send">Use placeholder fighter</button>
+      <div style="height:10px"></div>
+      <button class="secondary wide" disabled>Load saved fighter (coming soon)</button>
+      <p class="muted small">For now your photo stays on your phone. Turning it into a pixel-art fighter comes in a later update.</p>
+    </div>`);
+  let label = '';
+  const pick = (input) => {
+    const f = input.files?.[0];
+    if (!f) return;
+    const img = $('#preview');
+    if (img.src) URL.revokeObjectURL(img.src);
+    img.src = URL.createObjectURL(f);
+    img.hidden = false;
+    label = 'photo';
+    $('#send').textContent = 'Send this fighter';
+  };
+  $('#takePhoto').onclick = () => $('#cam').click();
+  $('#uploadPhoto').onclick = () => $('#file').click();
+  $('#cam').onchange = () => pick($('#cam'));
+  $('#file').onchange = () => pick($('#file'));
+  $('#send').onclick = () => submit('create', { kind: 'stub', label: label || undefined });
+}
+
+/** A simple placeholder fighter drawn in the player's colour (real sprites come from the AI later). */
+function drawPlaceholderFighter(canvas, color) {
+  const art = [
+    '....XXXX....', '...XXXXXX...', '...XSSSSX...', '...XSoSoX...', '...XSSSSX...', '....XSSX....',
+    '..CCCCCCCC..', '.CCCCCCCCCC.', 'SCC.CCCC.CCS', 'S...CCCC...S', '....CCCC....', '....PPPP....',
+    '....PP.PP...', '...PP...PP..', '...PP...PP..', '..XXX...XXX.',
+  ];
+  const pal = { X: '#2a2233', S: '#f1c27d', o: '#1b1b1b', C: color, P: '#3b3f6b' };
+  canvas.width = 12;
+  canvas.height = 16;
+  const g = canvas.getContext('2d');
+  art.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (pal[ch]) { g.fillStyle = pal[ch]; g.fillRect(x, y, 1, 1); }
+  }));
+}
+
+function createDoneScreen() {
+  portrait(`
+    <div class="panel fighter-card">
+      <h2>Fighter ready!</h2>
+      <canvas class="pixel" id="fighter" style="width:144px;height:192px"></canvas>
+      <p class="muted center">This is a placeholder. Your real pixel-art fighter will appear here.</p>
+      <button class="secondary" disabled>Reroll (coming soon)</button>
+    </div>
+    <p class="muted center">Waiting for everyone else…</p>`);
+  drawPlaceholderFighter($('#fighter'), self()?.color ?? '#ffcc33');
+}
+
+// --- Round 2: roast survey ----------------------------------------------------
+
+function surveyScreen() {
+  const sv = me.survey;
+  const idx = sv.answers.findIndex((a) => a === null);
+  portrait(`
+    <div class="panel">
+      <p class="muted">You're writing about <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b> · question ${idx + 1} of ${sv.questions.length}</p>
+      <h2>${esc(sv.questions[idx])}</h2>
+      <textarea id="answer" rows="4" maxlength="280" placeholder="Tell us the story…"></textarea>
+      <div class="spread small muted"><span>Be funny, not cruel.</span><span id="chars">0/280</span></div>
+      <div style="height:10px"></div>
+      <div class="row" style="flex-wrap:nowrap">
+        <button class="secondary" id="madeUp" style="flex:1">🎲 Make something up</button>
+        <button id="send" style="flex:1">Send</button>
+      </div>
+    </div>`);
+  const box = $('#answer');
+  const draftKey = `fp-draft-${pub.code}-${idx}`;
+  box.value = sessionStorage.getItem(draftKey) || ''; // survives a reload or lock mid-typing
+  const count = () => ($('#chars').textContent = `${box.value.length}/280`);
+  box.oninput = () => { sessionStorage.setItem(draftKey, box.value); count(); };
+  count();
+  $('#madeUp').onclick = () => {
+    box.value = MAKE_SOMETHING_UP[Math.floor(Math.random() * MAKE_SOMETHING_UP.length)];
+    box.oninput();
+  };
+  $('#send').onclick = async () => {
+    if (!box.value.trim()) return ($('#err').textContent = 'Write something, or tap "Make something up".');
+    $('#send').disabled = true;
+    const ok = await submit('survey', { questionIndex: idx, answer: box.value });
+    if (ok) sessionStorage.removeItem(draftKey);
+    else $('#send').disabled = false;
+  };
+}
+
+// --- Round 3: blind draft -----------------------------------------------------
+
+function draftScreen() {
+  const picks = new Set();
+  portrait(`
+    <h2>Pick 3 of 5</h2>
+    <p class="muted">You only get hints. The full ability is revealed the first time you use it.</p>
+    <div id="cards"></div>
+    <div style="height:8px"></div>
+    <button class="wide" id="lock" disabled>Lock in (0/3)</button>`);
+  const paint = () => {
+    $('#cards').innerHTML = me.draft.cards.map((c) => `
+      <div class="card ${picks.has(c.id) ? 'picked' : ''}" data-card="${c.id}" role="button">
+        <div class="icon">${glyphFor(c.type)}</div>
+        <div class="body"><div class="name">${esc(c.name)}</div>
+          <div class="row small"><span class="badge">${esc(c.type)}</span><span class="badge">⏱ ${c.cooldown}s</span></div>
+          <div class="muted small">${esc(c.hint)}</div></div>
+        <div class="check">${picks.has(c.id) ? '✅' : ''}</div>
+      </div>`).join('');
+    app.querySelectorAll('[data-card]').forEach((el) => (el.onclick = () => {
+      const id = Number(el.dataset.card);
+      if (picks.has(id)) picks.delete(id);
+      else if (picks.size < 3) picks.add(id);
+      paint();
+    }));
+    $('#lock').disabled = picks.size !== 3;
+    $('#lock').textContent = `Lock in (${picks.size}/3)`;
+  };
+  paint();
+  $('#lock').onclick = () => submit('draft', { picks: [...picks] });
+}
+
+function draftLockedScreen() {
+  const d = me.draft;
+  portrait(`
+    <h2>Locked in!</h2>
+    ${d.picks.map((i) => `<div class="card picked"><div class="icon">${glyphFor(d.cards[i].type)}</div><div class="body"><div class="name">${esc(d.cards[i].name)}</div><div class="muted small">${esc(d.cards[i].hint)}</div></div></div>`).join('')}
+    <p class="muted center">Waiting for everyone else…</p>`);
+}
+
+// --- Round 4: tournament ------------------------------------------------------
+
+function readyScreen() {
+  portrait(`
+    <div class="panel center">
+      <div class="round">Your fight</div>
+      <div class="vs" style="margin:14px 0"><h2 style="color:${esc(self()?.color)}">${esc(me.name)}</h2><b>VS</b><h2 id="foe"></h2></div>
+      <p>📱↪️ Turn your phone sideways and get your thumbs ready.</p>
+      <button class="wide" id="ready">I'm ready!</button>
+      <p class="muted small" id="readyMsg"></p>
+    </div>
+    ${standingsPanel()}`);
+  $('#foe').textContent = nameOf(me.match.opponentId);
+  $('#foe').style.color = colorOf(me.match.opponentId);
+  $('#ready').onclick = async () => {
+    goFullscreen(); // needs this tap; Android only, iPhones ignore it
+    await submit('tournament', { ready: true });
+  };
+  return {
+    update() {
+      $('#ready').hidden = me.match?.ready;
+      $('#readyMsg').textContent = me.match?.ready ? 'Ready! Waiting for your opponent…' : 'The fight starts when you both tap ready, or when the timer runs out.';
+    },
+  };
+}
+
+function goFullscreen() {
+  const el = document.documentElement;
+  try {
+    if (!document.fullscreenElement && el.requestFullscreen) {
+      el.requestFullscreen({ navigationUI: 'hide' }).then(() => window.screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {});
+    }
+  } catch { /* not supported */ }
+}
+
+function fightScreen() {
+  const pad = mountGamepad(app, {
+    send: (button, down) => socket.connected && socket.emit('player:input', { button, down }),
+    releaseAll: () => socket.connected && socket.emit('player:releaseAll'),
+    serverNow,
+  });
+  return {
+    timer: pad.setTimer,
+    unmount: pad.unmount,
+    update() {
+      const m = pub.tournament?.matches[me.match?.index];
+      let ko = null;
+      if (m?.status === 'done') ko = m.winnerId === me.playerId ? '🏆 You win!' : '💥 K.O.';
+      pad.update({
+        meName: me.name,
+        foeName: nameOf(me.match?.opponentId),
+        fight: me.fight,
+        kit: me.kit,
+        status: '',
+        ko,
+      });
+    },
+  };
+}
+
+function standingsPanel() {
+  const t = pub.tournament;
+  if (!t) return '';
+  return `<div class="panel"><h3>Standings</h3><table><tr><th>Player</th><th>W</th><th>L</th><th>HP</th></tr>${t.standings.map((s) => `
+    <tr class="${s.playerId === me.playerId ? 'mine' : ''}"><td><span class="dot" style="background:${esc(colorOf(s.playerId))}"></span> ${esc(nameOf(s.playerId))}</td><td>${s.wins}</td><td>${s.losses}</td><td>${s.hpLeft}</td></tr>`).join('')}</table></div>`;
+}
+
+function kitPanel() {
+  if (!me.kit) return '';
+  return `<div class="panel"><h3>Your abilities</h3>${me.kit.map((k) => `
+    <div class="ability"><b>${glyphFor(k.type)} ${esc(k.name)}</b> <span class="badge">${esc(k.type)}</span> <span class="badge">⏱ ${k.cooldown}s</span>
+      <div class="small ${k.description ? '' : 'muted'}">${k.description ? esc(k.description) : `${esc(k.hint)} · use it once to find out what it really does`}</div></div>`).join('')}</div>`;
+}
+
+function betweenScreen() {
+  portrait(`
+    <div class="panel" id="now"></div>
+    <div class="panel"><h3>Send a reaction</h3><div class="reactions">${REACTIONS.map((e) => `<button data-e="${e}">${e}</button>`).join('')}</div></div>
+    <div id="next"></div>
+    <div id="kit"></div>
+    <div id="standings"></div>`);
+  app.querySelectorAll('[data-e]').forEach((b) => (b.onclick = async () => {
+    haptics.tick();
+    b.disabled = true;
+    setTimeout(() => (b.disabled = false), 500);
+    showError(await emit('player:react', { emoji: b.dataset.e }));
+  }));
+  let lastKit = '';
+  let lastStandings = '';
+  return {
+    update() {
+      const t = pub.tournament;
+      const m = t?.matches[t.currentIndex];
+      if (m) {
+        const hp = m.hp ?? m.hpLeft;
+        const bar = (id, v) => `<div><div class="spread"><b style="color:${esc(colorOf(id))}">${esc(nameOf(id))}</b><span>${v ?? ''}</span></div><div class="hpbar"><div style="width:${v ?? 100}%"></div></div></div>`;
+        $('#now').innerHTML = `<div class="round">Fight ${m.index + 1} of ${t.matches.length} · ${m.status === 'waiting' ? 'getting ready' : m.status === 'fighting' ? 'FIGHTING' : `${esc(nameOf(m.winnerId))} wins!`}</div>
+          <div class="vs" style="margin-top:8px">${bar(m.a, hp?.a)}<b>VS</b>${bar(m.b, hp?.b)}</div>`;
+      }
+      const n = me.nextMatch;
+      $('#next').innerHTML = n
+        ? `<div class="panel center"><b>${n.fightsUntil <= 1 ? "You're up next" : `You fight in ${n.fightsUntil} matches`}</b> against <b style="color:${esc(colorOf(n.opponentId))}">${esc(nameOf(n.opponentId))}</b></div>`
+        : '<div class="panel center muted">No fights left for you. Enjoy the show!</div>';
+      const k = kitPanel();
+      if (k !== lastKit) $('#kit').innerHTML = lastKit = k;
+      const s = standingsPanel();
+      if (s !== lastStandings) $('#standings').innerHTML = lastStandings = s;
+    },
+  };
+}
+
+// --- Results ------------------------------------------------------------------
+
+function resultsScreen() {
+  const top = pub.tournament?.standings[0];
+  portrait(`
+    <div class="panel center"><div class="big-emoji">🏆</div><h2>${esc(nameOf(top?.playerId))} wins!</h2>
+      <p class="muted">${top?.playerId === me.playerId ? "That's you!" : 'Better luck next time.'}</p></div>
+    ${standingsPanel()}
+    ${kitPanel()}
+    <div class="panel">
+      <button class="wide" disabled>💾 Save fighter (coming soon)</button>
+      <div style="height:10px"></div>
+      <button class="secondary wide" disabled>⬇️ Export file (coming soon)</button>
+    </div>
+    <p class="muted center">The host can start a new game with the same players.</p>`);
+}
+
+render();

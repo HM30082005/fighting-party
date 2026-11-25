@@ -166,6 +166,94 @@ describe('game server', () => {
     await until(() => hs2.pub?.phase === 'lobby' && hs2.pub.players.length === 4);
   }, 20_000);
 
+  it('phones drive a fight: inputs, hits with vibration events, block, abilities and reactions', async () => {
+    const fightServer = await createGameServer({ port: 0, host: '127.0.0.1', timings: { fightMs: 60_000, matchReadyMs: 60_000 } });
+    const mk = (): Promise<Client> => {
+      const c: Client = connect(fightServer.localUrl, { transports: ['websocket'], forceNew: true, reconnection: false });
+      clients.push(c);
+      return new Promise((r) => c.on('connect', () => r(c)));
+    };
+    try {
+      const host = await mk();
+      const hs = watch(host);
+      const reactions: { playerId: string; emoji: string }[] = [];
+      host.on('room:reaction', (r) => reactions.push(r));
+      const { roomCode } = await call(host, 'host:create');
+      const a = await mk();
+      const b = await mk();
+      const as = watch(a);
+      const bs = watch(b);
+      const ja = await call(a, 'player:join', { roomCode, name: 'Ana', color: '#3498db' });
+      await call(b, 'player:join', { roomCode, name: 'Ben' });
+      await until(() => hs.pub?.players.find((p) => p.id === ja.playerId)?.color === '#3498db');
+
+      // The join screen can ask which colours are taken.
+      const info = (await (await fetch(`${fightServer.localUrl}/api/rooms/${roomCode}`)).json()) as { taken: string[] };
+      expect(info.taken).toContain('#3498db');
+      expect((await fetch(`${fightServer.localUrl}/`)).status).toBe(200);
+      expect((await fetch(`${fightServer.localUrl}/c/app.js`)).status).toBe(200);
+
+      // Skip to the tournament (defaults fill in the rounds).
+      expect((await call(host, 'host:start')).ok).toBe(true);
+      for (let i = 0; i < 3; i++) await call(host, 'host:skip');
+      await until(() => hs.pub?.phase === 'tournament');
+      await until(() => as.priv?.kit?.length === 3);
+      expect(as.priv!.kit!.every((k) => k.description === null)).toBe(true);
+
+      // Reactions reach the big screen; junk emoji are refused.
+      expect((await call(a, 'player:react', { emoji: '🔥' })).ok).toBe(true);
+      expect((await call(a, 'player:react', { emoji: 'lol' })).ok).toBe(false);
+      await until(() => reactions.length === 1);
+
+      // Inputs before the fight starts are ignored.
+      a.emit('player:input', { button: 'punch', down: true });
+      a.emit('player:input', { button: 'punch', down: false });
+
+      await call(a, 'player:submit', { phase: 'tournament', data: { ready: true } });
+      await call(b, 'player:submit', { phase: 'tournament', data: { ready: true } });
+      await until(() => as.priv?.fight && bs.priv?.fight);
+      expect(bs.priv!.fight!.hp).toBe(100);
+
+      const hits: { damage: number; blocked: boolean; hp: number; move: string }[] = [];
+      b.on('fight:hit', (h) => hits.push(h));
+
+      // Ana punches: Ben's phone gets a hit event.
+      a.emit('player:input', { button: 'punch', down: true });
+      a.emit('player:input', { button: 'punch', down: false });
+      await until(() => hits.length === 1);
+      expect(hits[0]).toMatchObject({ move: 'punch', damage: 5, blocked: false, hp: 95 });
+
+      // Ben holds block: the big screen sees the held button, and the kick does 80% less.
+      b.emit('player:input', { button: 'block', down: true });
+      await until(() => hs.pub?.tournament?.matches[0]?.held?.[hs.pub.tournament.matches[0]!.a === ja.playerId ? 'b' : 'a'].includes('block'));
+      a.emit('player:input', { button: 'kick', down: true });
+      await until(() => hits.length === 2);
+      expect(hits[1]).toMatchObject({ blocked: true, damage: 2 });
+
+      // Unknown buttons are dropped silently.
+      a.emit('player:input', { button: 'nuke' as never, down: true });
+
+      // Ability: hits, goes on cooldown, and its full text is revealed to its owner.
+      a.emit('player:input', { button: 'ab1', down: true });
+      await until(() => hits.length === 3);
+      await until(() => (as.priv?.fight?.readyAt[1] ?? 0) > Date.now());
+      await until(() => as.priv?.kit?.[1]?.description);
+      a.emit('player:input', { button: 'ab1', down: false });
+      a.emit('player:input', { button: 'ab1', down: true }); // still cooling down
+      await new Promise((r) => setTimeout(r, 100));
+      expect(hits).toHaveLength(3);
+
+      // Ben's phone drops: everything he held is released.
+      b.disconnect();
+      await until(() => {
+        const m = hs.pub?.tournament?.matches[0];
+        return m && m.held && m.held.a.length + m.held.b.length <= 2 && !m.held.a.includes('block') && !m.held.b.includes('block');
+      });
+    } finally {
+      await fightServer.close();
+    }
+  });
+
   it('opening the same player on a second device replaces the first', async () => {
     const host = await client();
     const { roomCode } = await call(host, 'host:create');

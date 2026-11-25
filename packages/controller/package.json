@@ -1,0 +1,7 @@
+{
+  "name": "@fp/controller",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Phone controller: plain HTML/CSS/JS modules, no build step. Served by @fp/server at / and /c/.",
+  "type": "module"
+}
