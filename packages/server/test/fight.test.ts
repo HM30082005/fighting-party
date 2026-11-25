@@ -117,6 +117,28 @@ describe('fight simulation', () => {
     expect(hits.map((h) => h.move)).toEqual(['kick', 'punch']);
   });
 
+  it('one press = one move: a press early in a kick still fires once the kick is over', () => {
+    const f = sim(100);
+    f.a.x = 1420;
+    f.b.x = 1520;
+    press(f, 'A', 'kick');
+    run(f, 3); // just started kicking: far more than 8 ticks left
+    release(f, 'A', 'kick');
+    press(f, 'A', 'kick');
+    release(f, 'A', 'kick');
+    const hits = run(f, 60);
+    expect(hits.map((h) => h.move)).toEqual(['kick', 'kick']);
+    expect(f.a.pose).toBe('idle'); // back to idle afterwards, no third kick
+  });
+
+  it('holding a button does not repeat the move', () => {
+    const f = sim(100);
+    f.a.x = 1420;
+    f.b.x = 1520;
+    press(f, 'A', 'punch');
+    expect(run(f, 90)).toHaveLength(1);
+  });
+
   it('abilities throw a fireball, then cool down', () => {
     const f = sim(600);
     press(f, 'A', 'ab0');

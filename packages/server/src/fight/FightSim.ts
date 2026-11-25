@@ -38,7 +38,10 @@ export const PHYS = {
   minGap: 72, // centres can't get closer than this (bodies push each other)
   wallMargin: 60,
   startGap: 500,
-  /** A press during another move is remembered this long and fires as soon as possible. */
+  /**
+   * A press during another move (or while stunned) is remembered until that move is over plus
+   * this many ticks, then fires. One press = one move: holding a button never repeats it.
+   */
   bufferTicks: 8,
   blockFactor: 0.2,
   projectileSpeed: 13,
@@ -70,13 +73,13 @@ export interface MoveSpec {
 
 /** The standard moves every fighter shares. Abilities are a placeholder fireball until stage 8. */
 export const MOVES: Record<MoveKey, MoveSpec> = {
-  punch: { name: 'punch', startup: 4, active: 3, recovery: 9, damage: 5, from: 10, reach: 108, low: 145, high: 195, hitstun: 16, blockstun: 10, push: 7 },
-  kick: { name: 'kick', startup: 7, active: 4, recovery: 14, damage: 8, from: 10, reach: 128, low: 65, high: 135, hitstun: 20, blockstun: 12, push: 10 },
-  backKick: { name: 'back kick', startup: 11, active: 4, recovery: 19, damage: 8, from: 20, reach: 165, low: 85, high: 150, hitstun: 22, blockstun: 14, push: 14 },
-  lowKick: { name: 'low kick', startup: 6, active: 4, recovery: 17, damage: 6, from: 10, reach: 135, low: 0, high: 40, hitstun: 0, blockstun: 12, push: 6, knockdown: true },
+  punch: { name: 'punch', startup: 4, active: 2, recovery: 8, damage: 5, from: 10, reach: 108, low: 145, high: 195, hitstun: 16, blockstun: 10, push: 7 },
+  kick: { name: 'kick', startup: 6, active: 3, recovery: 10, damage: 8, from: 10, reach: 128, low: 65, high: 135, hitstun: 20, blockstun: 12, push: 10 },
+  backKick: { name: 'back kick', startup: 9, active: 3, recovery: 14, damage: 8, from: 20, reach: 165, low: 85, high: 150, hitstun: 22, blockstun: 14, push: 14 },
+  lowKick: { name: 'low kick', startup: 5, active: 3, recovery: 12, damage: 6, from: 10, reach: 135, low: 0, high: 40, hitstun: 0, blockstun: 12, push: 6, knockdown: true },
   airPunch: { name: 'air punch', startup: 3, active: 6, recovery: 6, damage: 5, from: 10, reach: 100, low: 90, high: 170, hitstun: 16, blockstun: 10, push: 7, air: true },
   airKick: { name: 'air kick', startup: 5, active: 10, recovery: 6, damage: 7, from: 10, reach: 110, low: -20, high: 80, hitstun: 18, blockstun: 10, push: 9, air: true },
-  cast: { name: 'ability', startup: 12, active: 1, recovery: 20, damage: 12, from: 0, reach: 0, low: 90, high: 150, hitstun: 20, blockstun: 14, push: 12, projectile: true },
+  cast: { name: 'ability', startup: 10, active: 1, recovery: 16, damage: 12, from: 0, reach: 0, low: 90, high: 150, hitstun: 20, blockstun: 14, push: 12, projectile: true },
 };
 
 const DOWN_TICKS = 55; // lying on the floor after a trip
@@ -308,8 +311,18 @@ export class FightSim {
     f.held.add(button);
     if (ATTACK_BUTTONS.has(button)) {
       const back: FightButton = f.face === 1 ? 'left' : 'right';
-      f.buffered = { button, back: f.held.has(back), down: f.held.has('down'), expires: this.tick + PHYS.bufferTicks };
+      f.buffered = { button, back: f.held.has(back), down: f.held.has('down'), expires: this.tick + this.busyFor(f) + PHYS.bufferTicks };
     }
+  }
+
+  /** Ticks until this fighter can act again (0 if free now). */
+  private busyFor(f: Fighter): number {
+    if (f.state === 'attack' && f.move) {
+      const m = MOVES[f.move];
+      return Math.max(0, m.startup + m.active + m.recovery - f.stateTick);
+    }
+    if (f.state === 'hitstun' || f.state === 'blockstun' || f.state === 'down') return Math.max(0, f.stun);
+    return 0;
   }
 
   private think(f: Fighter, live: boolean, result: StepResult): void {

@@ -23,13 +23,13 @@ function tournament(status) {
   const current = 3;
   const matches = pairs.map(([a, b], index) => {
     const done = index < current;
-    const m = { index, a: `p${a}`, b: `p${b}`, status: done ? 'done' : 'waiting', readyIds: [], winnerId: null, hpLeft: null, hp: null, held: null };
+    const m = { index, a: `p${a}`, b: `p${b}`, status: done ? 'done' : 'waiting', readyIds: [], winnerId: null, hpLeft: null, hp: null, held: null, fightId: null };
     if (done) { m.winnerId = index % 2 ? m.b : m.a; m.hpLeft = index % 2 ? { a: 0, b: 38 } : { a: 61, b: 0 }; }
     return m;
   });
   const m = matches[current];
   if (status === 'waiting') m.readyIds = ['p1'];
-  if (status === 'fighting') { m.status = 'fighting'; m.hp = { a: 64, b: 18 }; m.held = { a: ['right', 'punch'], b: ['block'] }; }
+  if (status === 'fighting') { m.status = 'fighting'; m.fightId = 1; m.hp = { a: 64, b: 18 }; m.held = { a: ['right', 'punch'], b: ['block'] }; }
   if (status === 'done') { m.status = 'done'; m.winnerId = 'p1'; m.hpLeft = { a: 47, b: 0 }; }
   return room('tournament', {
     players: ps,
@@ -133,7 +133,7 @@ function demoFrame(tick, matchIndex) {
   if (st.b.x - st.a.x < 80 && st.b.pose !== 'ko') { const mid = (st.a.x + st.b.x) / 2; st.a.x = mid - 40; st.b.x = mid + 40; }
   const intro = t < 180;
   return {
-    matchIndex, tick, phase: intro ? 'intro' : ko ? 'ko' : 'fight',
+    matchIndex, fightId: 1, tick, phase: intro ? 'intro' : ko ? 'ko' : 'fight',
     timeLeftMs: intro ? 90000 : Math.max(0, 90000 - (Math.min(t, 645) - 180) * (1000 / 60)),
     countdown: intro ? Math.ceil((180 - t) / 60) : t < 225 ? 0 : null,
     a: { ...st.a, ping: 23 }, b: { ...st.b, ping: 148 },

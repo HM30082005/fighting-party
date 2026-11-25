@@ -48,7 +48,11 @@ export function createFightView(root, match) {
   }
 
   function frame(f) {
-    if (frames.length && f.tick <= frames[frames.length - 1].tick) return; // stale / duplicate
+    const last = frames[frames.length - 1];
+    if (last && last.fightId !== f.fightId) {
+      // a different fight: start over
+      frames.length = 0; particles.length = 0; popups.length = 0; bannerKey = '';
+    } else if (last && f.tick <= last.tick) return; // stale / duplicate
     frames.push(f);
     if (frames.length > 20) frames.shift();
     recvAt = performance.now();

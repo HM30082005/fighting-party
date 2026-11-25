@@ -327,7 +327,7 @@ export function createHostView(root, handlers = {}) {
     if (!s) return 'start';
     // During a fight only a new match rebuilds the screen; health etc. arrive in fight frames.
     const live = liveMatch();
-    if (live) return `fight:${live.index}:${live.a}:${live.b}:${s.players.map((p) => p.id + p.name + p.color).join()}`;
+    if (live) return `fight:${live.fightId}:${live.index}:${live.a}:${live.b}:${s.players.map((p) => p.id + p.name + p.color).join()}`;
     if (s.phase === 'tournament') return `tour:${JSON.stringify(s.tournament)}:${s.players.map((p) => p.id + p.connected).join()}`;
     return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}`;
   }
@@ -361,6 +361,8 @@ export function createHostView(root, handlers = {}) {
     fight?.destroy();
     fight = null;
     const live = liveMatch();
+    // Frames from an earlier fight must never be replayed into a new one (e.g. after Play again).
+    if (!live || pendingFrame?.matchIndex !== live.index) pendingFrame = null;
     screen.className = `screen-${live ? 'fight' : phase}`;
     screen.innerHTML = !state ? startScreen()
       : phase === 'lobby' ? lobbyScreen()
@@ -369,6 +371,7 @@ export function createHostView(root, handlers = {}) {
       : resultsScreen();
     if (live) {
       const t = state.tournament;
+      if (pendingFrame && pendingFrame.fightId !== live.fightId) pendingFrame = null;
       const who = (id) => ({ id, name: nameOf(id), color: colorOf(id) });
       fight = createFightView(root.querySelector('#fightRoot'), { a: who(live.a), b: who(live.b), label: `Fight ${live.index + 1} of ${t.matches.length}` });
       if (pendingFrame?.matchIndex === live.index) fight.frame(pendingFrame);

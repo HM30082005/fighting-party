@@ -111,6 +111,8 @@ export interface FightHit {
 
 /** How often the fight loop wakes up to catch the simulation up with the clock. */
 const LOOP_MS = 5;
+/** Counts every fight started on this server (see FightFrame.fightId). */
+let fightCounter = 0;
 
 export const newToken = () => randomBytes(18).toString('base64url');
 const newPlayerId = () => 'p_' + randomBytes(5).toString('hex');
@@ -145,6 +147,7 @@ export class Room {
   private fight: FightSim | null = null;
   /** Server clock at sim tick 0 of the current fight. */
   private fightT0 = 0;
+  private fightId = 0;
   private fightLoop: NodeJS.Timeout | null = null;
   private lastFrameTick = -1;
   /** Round trips to each phone, measured by the transport during matches. */
@@ -499,6 +502,7 @@ export class Room {
       fightTicks: Math.round(t.fightMs / TICK_MS),
     });
     this.fightT0 = Date.now();
+    this.fightId = ++fightCounter;
     this.lastFrameTick = -1;
     // The loop ends the fight itself (KO or time up, then a short slow-motion ending).
     this.clearTimer();
@@ -561,6 +565,7 @@ export class Room {
     const introLeft = f.fightStartTick - f.tick;
     return {
       matchIndex: this.currentMatch ?? 0,
+      fightId: this.fightId,
       tick: f.tick,
       phase: f.phase === 'over' ? (f.winner && f.a.hp > 0 && f.b.hp > 0 ? 'timeup' : 'ko') : f.phase,
       timeLeftMs: Math.round(f.timeLeftTicks * TICK_MS),
@@ -714,6 +719,7 @@ export class Room {
           winnerId: m.winnerId,
           hpLeft: m.hpLeft,
           hp: index === this.currentMatch && this.fight ? { a: this.fight.a.hp, b: this.fight.b.hp } : null,
+          fightId: index === this.currentMatch && this.fight ? this.fightId : null,
           // Held buttons travel in fight frames now (30/s); room states only go out on changes.
           held: null,
         })),

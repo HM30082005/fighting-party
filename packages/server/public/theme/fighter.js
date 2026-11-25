@@ -59,8 +59,8 @@ const POSES = {
   win: { hip: [0, 24], neck: [0, 42], head: [0, 49], fArm: [[4, 50], [6, 59]], bArm: [[-5, 34], [-2, 28]], fLeg: [[4, 12], [6, 0]], bLeg: [[-4, 12], [-7, 0]] },
 };
 
-/** Move timings, mirrored from the server (startup ticks) so the wind-up matches the hit. */
-const STARTUP = { punch: 4, kick: 7, backKick: 11, lowKick: 6, airPunch: 3, airKick: 5, cast: 12 };
+/** Move timings [startup, active, recovery] mirrored from the server (FightSim.ts MOVES). */
+const TIMING = { punch: [4, 2, 8], kick: [6, 3, 10], backKick: [9, 3, 14], lowKick: [5, 3, 12], airPunch: [3, 6, 6], airKick: [5, 10, 6], cast: [10, 1, 16] };
 
 function blend(p, q, t) {
   const o = {};
@@ -93,10 +93,13 @@ export function skeleton(pose, poseTick) {
       return p;
     }
     case 'punch': case 'kick': case 'backKick': case 'lowKick': case 'airPunch': case 'airKick': case 'cast': {
-      const su = STARTUP[pose];
-      const wind = POSES[pose + 'Wind'] ?? (pose.startsWith('air') ? POSES.jump : IDLE);
+      const [su, act, rec] = TIMING[pose];
+      const rest = pose.startsWith('air') ? POSES.jump : pose === 'lowKick' ? POSES.crouch : IDLE;
+      const wind = POSES[pose + 'Wind'] ?? rest;
       if (t < su) return blend(wind, POSES[pose], Math.max(0, (t - su / 2) / (su / 2)));
-      return POSES[pose];
+      if (t < su + act) return POSES[pose];
+      // recovery: pull the limb back to the resting pose
+      return blend(POSES[pose], rest, Math.min(1, (t - su - act) / rec));
     }
     case 'ko':
       return t < 10 ? blend(POSES.hit, POSES.down, t / 10) : POSES.down;

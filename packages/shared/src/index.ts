@@ -175,6 +175,8 @@ export interface MatchView {
   hpLeft: { a: number; b: number } | null;
   /** Live health while the match is being fought, 0-100. */
   hp: { a: number; b: number } | null;
+  /** Id of the fight running in this match right now (matches FightFrame.fightId), else null. */
+  fightId: number | null;
   /** Buttons each fighter is holding right now (so the big screen can show inputs arrive). */
   held: { a: FightButton[]; b: FightButton[] } | null;
 }
@@ -277,6 +279,8 @@ export interface FightFx {
 /** The big screen gets one of these 30 times a second while a match is fought. */
 export interface FightFrame {
   matchIndex: number;
+  /** Different for every fight ever started on this server, so screens never mix two fights. */
+  fightId: number;
   tick: number;
   /** intro = 3-2-1 countdown, fight, ko / timeup = the slow-motion ending before results. */
   phase: 'intro' | 'fight' | 'ko' | 'timeup';
