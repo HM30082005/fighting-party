@@ -42,8 +42,8 @@ import { stubCards } from './stubContent.ts';
 import { bankQuestions, madeUpAnswer, pickCategories, type SurveyQuestion } from '../survey/questionBank.ts';
 import type { SurveyAI } from '../survey/SurveyWriter.ts';
 
-/** What the author's phone shows for an answer the AI makes up. */
-export const MADE_UP_PLACEHOLDER = '🎲 Made up by the AI';
+/** What the author's phone shows while the AI is still making an answer up. */
+export const MADE_UP_PLACEHOLDER = '🎲 The AI is making something up…';
 
 /** One survey answer, kept for the ability rounds (stages 8 and 9). */
 export interface SurveyStory {
@@ -395,7 +395,8 @@ export class Room {
         if (i >= answers.length) throw new GameError('No such question.');
         const text = input.data.answer.trim();
         answers[i] = input.data.madeUp || !text ? this.madeUp(playerId, i) : { text, invented: false, pending: false };
-        if (answers.every((a) => a !== null)) this.inventFor(playerId);
+        // "Make something up" asks the AI straight away, so the author sees what it wrote on their phone.
+        if (input.data.madeUp || answers.every((a) => a !== null)) this.inventFor(playerId);
         break;
       }
       case 'draft': {
@@ -1135,7 +1136,9 @@ export class Room {
       status: answers ? 'ready' : 'writing',
       questions: qs.map((q) => q.text),
       categories: qs.map((q) => SURVEY_CATEGORY_LABELS[q.category]),
-      answers: (answers ?? []).map((a) => (a === null ? null : a.invented ? MADE_UP_PLACEHOLDER : a.text)),
+      // Made-up answers show the AI's text once it is written (the author can see what it said).
+      answers: (answers ?? []).map((a) => (a === null ? null : a.pending ? MADE_UP_PLACEHOLDER : a.text)),
+      invented: (answers ?? []).map((a) => !!a?.invented),
     };
   }
 

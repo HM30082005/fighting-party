@@ -166,3 +166,7 @@ body.fighting #app { max-width: none; padding: 0; }
 
 /* Round 2: the question's category above it */
 .chip.cat { font-size: 12px; margin: 2px 0 6px; color: var(--muted); }
+
+/* Round 2: answers recap; what the AI made up stands out */
+.answer { padding: 8px 10px; margin-top: 8px; background: var(--panel2); box-shadow: 0 0 0 2px var(--night); text-align: left; }
+.answer.made { box-shadow: 0 0 0 2px var(--night), inset 4px 0 0 #ffd25a; }

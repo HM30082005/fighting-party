@@ -398,8 +398,10 @@ export interface PrivateState {
     questions: string[];
     /** Category label per question, e.g. "Legendary night out". */
     categories: string[];
-    /** null = not answered yet. A "Make something up" answer shows as MADE_UP_PLACEHOLDER until the AI writes it. */
+    /** null = not answered yet. A "Make something up" answer shows a placeholder until the AI has written it, then its text. */
     answers: (string | null)[];
+    /** true where the AI (or the backup list) made the answer up. */
+    invented: boolean[];
   } | null;
   draft: { cards: StubCard[]; picks: number[] | null } | null;
   /** Set when this player fights in the current match. */

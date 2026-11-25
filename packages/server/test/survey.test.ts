@@ -126,7 +126,11 @@ describe('roast survey round', () => {
     const [a, b, c] = ps;
     answerAll(room, a!.id);
     room.submit(b!.id, { phase: 'survey', data: { questionIndex: 0, answer: '', madeUp: true } });
-    expect(room.privateState(b!.id)!.survey!.answers[0]).toBe(MADE_UP_PLACEHOLDER);
+    // No AI: the backup line shows straight away, marked as made up.
+    const bv = room.privateState(b!.id)!.survey!;
+    expect(bv.answers[0]).not.toBe(MADE_UP_PLACEHOLDER);
+    expect(bv.answers[0]!.length).toBeGreaterThan(5);
+    expect(bv.invented[0]).toBe(true);
     room.submit(b!.id, { phase: 'survey', data: { questionIndex: 1, answer: '   ' } }); // blank = made up too
     room.skip(); // the rest run out of time
     expect(room.phase).toBe('draft');
@@ -181,7 +185,7 @@ describe('roast survey round', () => {
     room.close();
   });
 
-  it('asks the AI once per friend for made-up answers and swaps them in when ready', async () => {
+  it('asks the AI as soon as Make something up is tapped and shows the author what it wrote', async () => {
     const m = manualAI();
     const { room, ps } = setup(m.ai, ['Ana', 'Bo']);
     room.start();
@@ -190,21 +194,28 @@ describe('roast survey round', () => {
     await flush();
     const [a, b] = ps;
     room.submit(a!.id, { phase: 'survey', data: { questionIndex: 0, answer: '', madeUp: true } });
+    // Asked straight away, so the phone can show what the AI wrote.
+    expect(m.invents).toHaveLength(1);
+    expect(m.invents[0]!.input.questions.map((q) => q.index)).toEqual([0]);
+    expect(m.invents[0]!.input.name).toBe(room.privateState(a!.id)!.survey!.targetName);
+    expect(room.privateState(a!.id)!.survey!.answers[0]).toBe(MADE_UP_PLACEHOLDER);
+    m.invents[0]!.resolve(new Map([[0, 'Invented story zero']]));
+    await flush();
+    expect(room.privateState(a!.id)!.survey!.answers[0]).toBe('Invented story zero');
+    expect(room.privateState(a!.id)!.survey!.invented).toEqual([true, false, false, false]);
     room.submit(a!.id, { phase: 'survey', data: { questionIndex: 1, answer: 'True story' } });
     room.submit(a!.id, { phase: 'survey', data: { questionIndex: 2, answer: '', madeUp: true } });
-    expect(m.invents).toHaveLength(0); // waits until the author is done, then one call
     room.submit(a!.id, { phase: 'survey', data: { questionIndex: 3, answer: 'Another one' } });
-    expect(m.invents).toHaveLength(1);
-    expect(m.invents[0]!.input.questions.map((q) => q.index)).toEqual([0, 2]);
-    expect(m.invents[0]!.input.name).toBe(room.privateState(a!.id)!.survey!.targetName);
-    answerAll(room, b!.id); // round ends; nothing new to invent, no second call for a's answers
+    expect(m.invents).toHaveLength(2);
+    expect(m.invents[1]!.input.questions.map((q) => q.index)).toEqual([2]);
+    answerAll(room, b!.id); // round ends; nothing new to invent, no extra call
     expect(room.phase).toBe('draft');
-    expect(m.invents).toHaveLength(1);
+    expect(m.invents).toHaveLength(2);
     let ready = false;
     void room.surveyStoriesReady().then(() => (ready = true));
     await flush();
     expect(ready).toBe(false);
-    m.invents[0]!.resolve(new Map([[0, 'Invented story zero'], [2, 'Invented story two']]));
+    m.invents[1]!.resolve(new Map([[2, 'Invented story two']]));
     await flush();
     expect(ready).toBe(true);
     const mine = room.surveyStories().filter((s) => s.authorId === a!.id);

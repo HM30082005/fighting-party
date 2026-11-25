@@ -186,7 +186,7 @@ const SCREENS = {
   'create-done': createDoneScreen,
   'create-working': createWorkingScreen,
   'survey-writing': () => portrait(`<div class="panel center"><div class="big-emoji">🤔</div><h2>Thinking up questions…</h2><p class="muted">The AI is writing questions about ${me.survey ? `<b style="color:${esc(colorOf(me.survey.targetId))}">${esc(me.survey.targetName)}</b>` : 'your friend'}. Start remembering their worst stories.</p></div>`),
-  'survey-done': () => portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>All done!</h2><p class="muted">Waiting for everyone else to finish roasting.</p></div>`),
+  'survey-done': surveyDoneScreen,
   draft: draftScreen,
   'draft-locked': draftLockedScreen,
   between: betweenScreen,
@@ -482,10 +482,32 @@ function createDoneScreen() {
 
 // --- Round 2: roast survey ----------------------------------------------------
 
+/** One answer for the phone's recap; made-up ones show what the AI wrote. */
+function answerHtml(sv, i) {
+  const made = sv.invented?.[i];
+  return `<div class="answer ${made ? 'made' : ''}">
+    <div class="small muted">${made ? '🎲 The AI made up' : 'You wrote'} · ${esc(sv.questions[i])}</div>
+    <div>${esc(sv.answers[i] ?? '')}</div>
+  </div>`;
+}
+
+function surveyDoneScreen() {
+  portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>All done!</h2><p class="muted">Waiting for everyone else to finish roasting.</p></div>
+    <div class="panel" id="recap"></div>`);
+  const update = () => {
+    const sv = me.survey;
+    if (!sv) return;
+    $('#recap').innerHTML = `<p class="muted">Your answers about <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b></p>` + sv.answers.map((_, i) => answerHtml(sv, i)).join('');
+  };
+  update();
+  return { update };
+}
+
 function surveyScreen() {
   const sv = me.survey;
   const idx = sv.answers.findIndex((a) => a === null);
   portrait(`
+    <div id="lastMade"></div>
     <div class="panel">
       <p class="muted">You're writing about <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b> · question ${idx + 1} of ${sv.questions.length}</p>
       ${sv.categories?.[idx] ? `<span class="chip cat">${esc(sv.categories[idx])}</span>` : ''}
@@ -518,6 +540,14 @@ function surveyScreen() {
     if (ok) sessionStorage.removeItem(draftKey);
     else $('#send').disabled = false;
   };
+  // The answer the AI made up for the previous question (it arrives a few seconds after the tap).
+  const update = () => {
+    const cur = me.survey;
+    const prev = idx - 1;
+    $('#lastMade').innerHTML = cur && prev >= 0 && cur.invented?.[prev] ? `<div class="panel">${answerHtml(cur, prev)}</div>` : '';
+  };
+  update();
+  return { update };
 }
 
 // --- Round 3: blind draft -----------------------------------------------------

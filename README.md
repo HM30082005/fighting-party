@@ -61,8 +61,9 @@ every game, nobody gets themselves). The answers become that friend's abilities 
 - **Backup bank.** 60 hand-written questions, 5 per category (`packages/server/src/survey/questionBank.ts`). Used
   when the AI is switched off, fails, or takes longer than 20 seconds into round 2.
 - **Make something up.** The 🎲 button (or a blank answer, or running out of time) lets the AI invent an answer in
-  the spirit of the question (`invent-answer`, one call per friend once their author is done). If the AI can't, a
-  line from the backup list is used. Made-up answers are marked as invented.
+  the spirit of the question (`invent-answer`). A tap asks the AI straight away and the phone shows what it wrote
+  (blank and timed-out answers go in one call per friend). If the AI can't, a line from the backup list is used.
+  Made-up answers are marked as invented.
 - **Roast level.** The host picks it in the lobby: Family-friendly, Pub level or No limits (default). No limits
   blocks only slurs and real threats. The host page remembers the choice.
 - **AI on/off.** `/settings` has a "Use the AI in games" switch. Off = random fighters, backup questions and backup
