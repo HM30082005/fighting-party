@@ -50,6 +50,9 @@ function emit(event, ...args) {
 let skew = 0; // server clock minus ours
 const serverNow = () => Date.now() + skew;
 let rtt = null;
+// Clock sync: keep the last few samples and trust the one with the quickest round trip
+// (it has the least room for error). Presses are stamped with this clock in fights.
+const syncSamples = [];
 async function measure() {
   if (!socket.connected) return;
   const t0 = Date.now();
@@ -57,11 +60,17 @@ async function measure() {
     if (err) return;
     const t1 = Date.now();
     rtt = t1 - t0;
-    skew = server + rtt / 2 - t1;
+    syncSamples.push({ rtt, skew: server + rtt / 2 - t1 });
+    if (syncSamples.length > 8) syncSamples.shift();
+    skew = syncSamples.reduce((best, x) => (x.rtt < best.rtt ? x : best)).skew;
     paintNet();
   });
 }
-setInterval(measure, 5000);
+// More often while fighting, so the clock stays tight.
+setInterval(() => (document.body.classList.contains('fighting') || syncSamples.length < 3) && measure(), 1000);
+setInterval(() => !document.body.classList.contains('fighting') && measure(), 5000);
+// The host measures our lag during matches; just answer.
+socket.on('net:ping', (ack) => typeof ack === 'function' && ack());
 
 let pub = null; // public room state
 let me = null; // private state
@@ -527,7 +536,7 @@ function goFullscreen() {
 
 function fightScreen() {
   const pad = mountGamepad(app, {
-    send: (button, down) => socket.connected && socket.emit('player:input', { button, down }),
+    send: (button, down) => socket.connected && socket.emit('player:input', { button, down, t: Math.round(serverNow()) }),
     releaseAll: () => socket.connected && socket.emit('player:releaseAll'),
     serverNow,
   });
@@ -543,7 +552,6 @@ function fightScreen() {
         foeName: nameOf(me.match?.opponentId),
         fight: me.fight,
         kit: me.kit,
-        status: '',
         ko,
       });
     },

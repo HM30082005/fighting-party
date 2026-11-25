@@ -67,14 +67,96 @@ export const DEMOS = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// A scripted fight for /host?demo=fight, so the fight screen can be previewed without phones.
+// (Real fights come from the server's simulation; this just replays a hand-made sequence.)
+
+/** [startTick, fighter, pose, ticks, extras]. Positions are walked between in the script below. */
+const SCRIPT = [
+  [200, 'a', 'walk', 30], [200, 'b', 'walk', 20],
+  [232, 'a', 'punch', 16, { hit: 'b', dmg: 5, at: 237 }],
+  [262, 'b', 'kick', 25, { hit: 'a', dmg: 2, at: 270, block: true }], [256, 'a', 'block', 34],
+  [300, 'a', 'jump', 40], [310, 'a', 'airKick', 16, { hit: 'b', dmg: 7, at: 318 }],
+  [360, 'b', 'cast', 32, { fireball: true }],
+  [376, 'a', 'jump', 40],
+  [440, 'a', 'walk', 20], [462, 'a', 'lowKick', 27, { hit: 'b', dmg: 6, at: 469, trip: true }],
+  [469, 'b', 'down', 55],
+  [540, 'b', 'backKick', 34, { hit: 'a', dmg: 8, at: 552 }],
+  [600, 'a', 'kick', 25, { hit: 'b', dmg: 8, at: 608 }],
+  [640, 'a', 'punch', 16, { hit: 'b', dmg: 80, at: 645, ko: true }],
+];
+const LOOP_TICKS = 840;
+
+function demoFrame(tick, matchIndex) {
+  const t = tick % LOOP_TICKS;
+  const st = {
+    a: { x: 550, alt: 0, face: 1, pose: 'idle', poseTick: t, hp: 100, held: [] },
+    b: { x: 1050, alt: 0, face: -1, pose: 'idle', poseTick: t, hp: 100, held: [] },
+  };
+  const fx = [];
+  const projectiles = [];
+  let ko = false;
+  for (const [start, who, pose, len, ex = {}] of SCRIPT) {
+    const me = st[who];
+    const foe = st[who === 'a' ? 'b' : 'a'];
+    if (t < start) continue;
+    const k = Math.min(t, start + len) - start;
+    if (pose === 'walk') me.x += me.face * 6 * k;
+    if (pose === 'jump') me.x += me.face * 5 * k;
+    if (t < start + len) {
+      me.pose = pose === 'jump' && st[who].pose !== 'idle' && st[who].pose !== 'walk' ? me.pose : pose;
+      me.poseTick = t - start;
+      if (pose === 'jump') me.alt = Math.max(0, 24 * k - 0.6 * k * k);
+      if (pose === 'block' || pose === 'walk') me.held = pose === 'block' ? ['block'] : [me.face === 1 ? 'right' : 'left'];
+    }
+    if (ex.hit && t >= ex.at) {
+      const v = st[ex.hit];
+      v.hp = Math.max(0, v.hp - ex.dmg);
+      v.x += (ex.hit === 'a' ? -1 : 1) * Math.min(t - ex.at, 6) * (ex.block ? 4 : 7);
+      if (t >= ex.at && t < ex.at + 2) fx.push({ kind: ex.block ? 'block' : ex.trip ? 'trip' : 'hit', x: (me.x + v.x) / 2, alt: ex.trip ? 20 : 110, damage: ex.dmg > 20 ? 12 : ex.dmg, move: pose, victim: ex.hit, tick: t });
+      if (!ex.block && !ex.trip && t < ex.at + 18 && !ex.ko && v.pose !== 'down') { v.pose = 'hit'; v.poseTick = t - ex.at; }
+      if (ex.ko) ko = true;
+    }
+    if (ex.fireball && t >= start + 12 && t < start + 12 + 60) {
+      const x = me.x + me.face * 60 + me.face * 13 * (t - start - 12);
+      if (Math.abs(x - foe.x) > 30) projectiles.push({ id: start, x, alt: 110, dir: me.face, owner: who });
+    }
+    void foe;
+  }
+  if (ko) {
+    const since = t - 645;
+    st.b.pose = 'ko'; st.b.poseTick = since;
+    st.b.x += Math.min(since, 20) * 6;
+    st.b.alt = Math.max(0, 10 * since - 0.6 * since * since);
+    if (since > 12) { st.a.pose = 'win'; st.a.poseTick = since; }
+  }
+  if (st.b.x - st.a.x < 80 && st.b.pose !== 'ko') { const mid = (st.a.x + st.b.x) / 2; st.a.x = mid - 40; st.b.x = mid + 40; }
+  const intro = t < 180;
+  return {
+    matchIndex, tick, phase: intro ? 'intro' : ko ? 'ko' : 'fight',
+    timeLeftMs: intro ? 90000 : Math.max(0, 90000 - (Math.min(t, 645) - 180) * (1000 / 60)),
+    countdown: intro ? Math.ceil((180 - t) / 60) : t < 225 ? 0 : null,
+    a: { ...st.a, ping: 23 }, b: { ...st.b, ping: 148 },
+    projectiles, fx, winner: ko ? 'a' : null, inputDelayMs: 140, serverNow: Date.now(),
+  };
+}
+
 /** Adds a small picker over the big screen and plays fake emoji reactions. */
 export function runDemo(view, initial = 'lobby') {
   const bar = document.createElement('div');
   bar.id = 'demoBar';
   bar.innerHTML = Object.keys(DEMOS).map((k) => `<button data-demo="${k}">${k}</button>`).join('');
   document.body.appendChild(bar);
+  let fightTimer = 0;
   const show = (k) => {
+    clearInterval(fightTimer);
     view.render(DEMOS[k]());
+    if (k === 'fight') {
+      // 30 frames a second, two ticks per frame, like the server.
+      let tick = 0;
+      const idx = DEMOS.fight().tournament.currentIndex;
+      fightTimer = setInterval(() => { tick += 2; view.frame(demoFrame(tick, idx)); }, 1000 / 30);
+    }
     bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.demo === k));
   };
   bar.onclick = (e) => { const k = e.target.dataset?.demo; if (k) show(k); };

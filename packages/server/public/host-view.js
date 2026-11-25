@@ -3,6 +3,7 @@
 import { esc, secondsLeft, noteServerTime } from '/common.js';
 import { startArena } from '/theme/arena.js';
 import { paintFigure } from '/theme/sprites.js';
+import { createFightView } from '/fight-view.js';
 
 const STAGE_W = 1600;
 const STAGE_H = 900;
@@ -18,7 +19,11 @@ const SPLASHES = [
 ];
 const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'PUNCH', kick: 'KICK', block: 'BLOCK', ab0: 'AB1', ab1: 'AB2', ab2: 'AB3' };
 
+/**
+ * handlers.watch = true makes it the spectator page (/watch): same screens, no host controls.
+ */
 export function createHostView(root, handlers = {}) {
+  const watching = !!handlers.watch;
   root.innerHTML = `
     <canvas class="px-bg" id="bg" aria-hidden="true"></canvas>
     <div id="stage">
@@ -36,6 +41,7 @@ export function createHostView(root, handlers = {}) {
   const $ = (s) => root.querySelector(s);
   const arena = startArena($('#bg'));
   const stage = $('#stage');
+  stage.classList.toggle('watch', watching);
   const screen = $('#screen');
   let state = null;
   let screenKey = '';
@@ -119,6 +125,7 @@ export function createHostView(root, handlers = {}) {
   // -------------------------------------------------------------------------- screens
 
   function startScreen() {
+    if (watching) return watchScreen();
     return `
       <div class="title-wrap">
         <div class="logo-box"><h1 class="px-title logo">Party<br>Fighter</h1><div class="splash">${esc(splash)}</div></div>
@@ -129,6 +136,21 @@ export function createHostView(root, handlers = {}) {
         <div class="err" id="startError"></div>
       </div>
       <div class="footer-note">Up to 8 fighters · everyone plays on their phone</div>`;
+  }
+
+  /** Spectator page before it is following a room: ask for the code. */
+  function watchScreen() {
+    return `
+      <div class="title-wrap">
+        <div class="logo-box"><h1 class="px-title logo small">Party Fighter</h1></div>
+      </div>
+      <form class="px-panel px-notch watch-form" id="watchForm">
+        <div class="px-label">Watch a game live</div>
+        <input id="watchCode" maxlength="4" autocomplete="off" autocapitalize="characters" placeholder="CODE" value="${esc(handlers.code ?? '')}">
+        <button class="px-btn" type="submit">Watch</button>
+        <div class="err" id="startError"></div>
+      </form>
+      <div class="footer-note">Fight on your phone, watch here: no stream delay</div>`;
   }
 
   function lobbyScreen() {
@@ -150,6 +172,7 @@ export function createHostView(root, handlers = {}) {
           <div class="px-label">Join on your phone</div>
           <div class="url">${esc(s.joinUrl.replace(/^https?:\/\//, ''))}</div>
           ${local ? '<div class="warn">No tunnel or Wi-Fi address yet: only this computer can join.</div>' : ''}
+          ${!local && !watching ? `<div class="watch-hint">Far away? Watch live at <b>${esc(s.joinUrl.replace(/^https?:\/\//, '').replace('/?room=', '/watch?room='))}</b></div>` : ''}
           <div class="px-label" style="margin-top:28px">Room code</div>
           <div class="code">${[...s.code].map((c) => `<span>${esc(c)}</span>`).join('')}</div>
         </div>
@@ -236,9 +259,21 @@ export function createHostView(root, handlers = {}) {
     </table>`;
   }
 
+  function liveMatch() {
+    const t = state?.tournament;
+    const m = t && t.currentIndex != null ? t.matches[t.currentIndex] : null;
+    return state?.phase === 'tournament' && m?.status === 'fighting' ? m : null;
+  }
+
+  /** The live fight takes the whole screen; fight-view.js draws it from the server's frames. */
+  function fightScreen() {
+    return '<div class="fight-root" id="fightRoot"></div>';
+  }
+
   function tournamentScreen() {
     const t = state.tournament;
     if (!t) return `${corner()}<div class="round-head"><h1 class="px-title round-title">Tournament</h1></div>`;
+    if (liveMatch()) return fightScreen();
     const cur = t.matches[t.currentIndex ?? -1] ?? [...t.matches].reverse().find((m) => m.status === 'done') ?? t.matches[0];
     const next = t.matches.filter((m) => m.status === 'waiting' && m.index !== cur?.index).slice(0, 3);
     return `
@@ -290,11 +325,16 @@ export function createHostView(root, handlers = {}) {
 
   function keyFor(s) {
     if (!s) return 'start';
+    // During a fight only a new match rebuilds the screen; health etc. arrive in fight frames.
+    const live = liveMatch();
+    if (live) return `fight:${live.index}:${live.a}:${live.b}:${s.players.map((p) => p.id + p.name + p.color).join()}`;
     if (s.phase === 'tournament') return `tour:${JSON.stringify(s.tournament)}:${s.players.map((p) => p.id + p.connected).join()}`;
     return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}`;
   }
 
   function wire() {
+    const wf = root.querySelector('#watchForm');
+    if (wf) wf.onsubmit = (e) => { e.preventDefault(); handlers.onWatch?.(root.querySelector('#watchCode').value); };
     const create = root.querySelector('#createBtn');
     if (create) create.onclick = () => handlers.onCreate?.();
     const fs = root.querySelector('#fsBtn');
@@ -311,22 +351,39 @@ export function createHostView(root, handlers = {}) {
     if (state?.serverNow) noteServerTime(state.serverNow);
     arena.setFlags(state?.players.map((p) => p.color));
     const key = keyFor(state);
-    stage.dataset.phase = state?.phase ?? 'start';
+    stage.dataset.phase = liveMatch() ? 'fight' : state?.phase ?? 'start';
     $('#skipBtn').hidden = !state || state.phase === 'lobby' || state.phase === 'results';
     $('#restartBtn').hidden = !state || state.phase === 'lobby';
     $('#closeBtn').hidden = !state;
     if (key === screenKey) return;
     screenKey = key;
     const phase = state?.phase ?? 'start';
-    screen.className = `screen-${phase}`;
+    fight?.destroy();
+    fight = null;
+    const live = liveMatch();
+    screen.className = `screen-${live ? 'fight' : phase}`;
     screen.innerHTML = !state ? startScreen()
       : phase === 'lobby' ? lobbyScreen()
       : ROUNDS[phase] ? roundScreen()
       : phase === 'tournament' ? tournamentScreen()
       : resultsScreen();
+    if (live) {
+      const t = state.tournament;
+      const who = (id) => ({ id, name: nameOf(id), color: colorOf(id) });
+      fight = createFightView(root.querySelector('#fightRoot'), { a: who(live.a), b: who(live.b), label: `Fight ${live.index + 1} of ${t.matches.length}` });
+      if (pendingFrame?.matchIndex === live.index) fight.frame(pendingFrame);
+    }
     wire();
     paintFigures();
     tickTimer();
+  }
+
+  let fight = null;
+  let pendingFrame = null;
+  /** A live fight frame from the server (30 per second). */
+  function fightFrame(f) {
+    pendingFrame = f;
+    if (fight && liveMatch()?.index === f.matchIndex) fight.frame(f);
   }
 
   function reaction(playerId, emoji) {
@@ -356,6 +413,7 @@ export function createHostView(root, handlers = {}) {
   render(null);
   return {
     render,
+    frame: fightFrame,
     reaction,
     toast,
     startError,

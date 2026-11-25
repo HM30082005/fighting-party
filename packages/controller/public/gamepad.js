@@ -36,6 +36,7 @@ export function mountGamepad(root, io) {
       </div>
       <div class="ab-info" id="gpInfo" hidden></div>
       <div class="ko" id="gpKo" hidden></div>
+      <div class="ko count" id="gpCount" hidden></div>
     </div>`;
   const pad = root.querySelector('#pad');
   document.body.classList.add('fighting');
@@ -180,6 +181,25 @@ export function mountGamepad(root, io) {
   pad.addEventListener('touchmove', stop, { passive: false });
   pad.addEventListener('gesturestart', stop);
 
+  // --- keyboard, for testing on a computer: arrows/WASD, J punch, K kick, L block, 1-3 abilities ---
+  const KEYS = {
+    ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
+    a: 'left', d: 'right', w: 'up', s: 'down', j: 'punch', k: 'kick', l: 'block', 1: 'ab0', 2: 'ab1', 3: 'ab2',
+  };
+  const keyOf = (e) => KEYS[e.key] ?? KEYS[e.key.toLowerCase?.()];
+  const onKeyDown = (e) => {
+    const b = keyOf(e);
+    if (!b || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    if (!e.repeat) press(b);
+  };
+  const onKeyUp = (e) => {
+    const b = keyOf(e);
+    if (b) release(b);
+  };
+  addEventListener('keydown', onKeyDown);
+  addEventListener('keyup', onKeyUp);
+
   // Let go of everything if the app goes to the background mid-press.
   const onHide = () => document.visibilityState === 'hidden' && releaseEverything();
   document.addEventListener('visibilitychange', onHide);
@@ -204,7 +224,7 @@ export function mountGamepad(root, io) {
       el.querySelector('.glyph').textContent = glyphFor(k.type);
       el.setAttribute('aria-label', k.name);
     });
-    pad.querySelector('#gpStatus').textContent = view.status ?? '';
+    pad.querySelector('#gpStatus').textContent = view.status ?? (fight?.pingMs != null ? `📶 ${fight.pingMs} ms` : '');
     const ko = pad.querySelector('#gpKo');
     ko.hidden = !view.ko;
     ko.textContent = view.ko ?? '';
@@ -213,10 +233,18 @@ export function mountGamepad(root, io) {
 
   // Cooldown rings, animated locally from the server's "ready at" times.
   let raf = 0;
+  const count = pad.querySelector('#gpCount');
   function frame() {
     raf = requestAnimationFrame(frame);
     if (!fight) return;
     const now = io.serverNow();
+    // 3-2-1 countdown, then FIGHT! for a moment.
+    const toGo = (fight.startsAt ?? 0) - now;
+    const text = toGo > 0 ? String(Math.ceil(toGo / 1000)) : toGo > -700 ? 'FIGHT!' : '';
+    if (count.textContent !== text) {
+      count.textContent = text;
+      count.hidden = !text || !pad.querySelector('#gpKo').hidden;
+    }
     kit.forEach((k, i) => {
       const el = pad.querySelector(`.ab${i}`);
       const left = Math.max(0, (fight.readyAt[i] ?? 0) - now);
@@ -240,6 +268,8 @@ export function mountGamepad(root, io) {
     releaseEverything();
     removeEventListener('resize', rotate);
     removeEventListener('blur', releaseEverything);
+    removeEventListener('keydown', onKeyDown);
+    removeEventListener('keyup', onKeyUp);
     document.removeEventListener('visibilitychange', onHide);
     document.body.classList.remove('fighting');
     root.innerHTML = '';

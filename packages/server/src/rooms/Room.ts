@@ -8,6 +8,9 @@ import {
   PLAYER_COLORS,
   type HostState,
   type FightButton,
+  type FightFrame,
+  type FightView,
+  type HitEvent,
   type KitAbility,
   type MatchView,
   type Phase,
@@ -21,7 +24,8 @@ import {
   playerSubmitSchema,
 } from '@fp/shared';
 import { roundRobin, surveyLoop } from './schedule.ts';
-import { StubFight, type StubHit } from './stubFight.ts';
+import { FightSim, TICK_MS, type SimHit } from '../fight/FightSim.ts';
+import { LagTracker } from '../fight/lag.ts';
 import {
   STUB_SURVEY_QUESTIONS,
   SURVEY_QUESTIONS_PER_PLAYER,
@@ -37,8 +41,10 @@ export interface Timings {
   draftMs: number;
   /** How long fighters get to press Ready before a match starts anyway. */
   matchReadyMs: number;
-  /** Fight time limit; when it runs out, more health left wins. */
+  /** Fight time limit (after the countdown); when it runs out, more health left wins. */
   fightMs: number;
+  /** The 3-2-1 countdown before inputs count. */
+  fightIntroMs: number;
   betweenMatchesMs: number;
   /** A player who drops out of the lobby is removed after this long. */
   lobbyDisconnectGraceMs: number;
@@ -49,7 +55,8 @@ export const DEFAULT_TIMINGS: Timings = {
   surveyPerQuestionMs: 60_000,
   draftMs: 90_000,
   matchReadyMs: 30_000,
-  fightMs: 60_000,
+  fightMs: 90_000,
+  fightIntroMs: 3_000,
   betweenMatchesMs: 5_000,
   lobbyDisconnectGraceMs: 120_000,
 };
@@ -89,8 +96,21 @@ export interface RoomOptions {
   onChange: (room: Room) => void;
   onGameEnd?: (summary: GameSummary) => void;
   /** A fight attack landed (the transport tells the victim's phone to vibrate). */
-  onHit?: (hit: StubHit) => void;
+  onHit?: (hit: FightHit) => void;
+  /** A new frame of the current fight for the big screen (30 per second). */
+  onFrame?: (frame: FightFrame) => void;
 }
+
+export interface FightHit {
+  attackerId: string;
+  victimId: string;
+  hit: HitEvent;
+  /** Ability slot the attacker used (0-2), if any. */
+  abilitySlot: number | null;
+}
+
+/** How often the fight loop wakes up to catch the simulation up with the clock. */
+const LOOP_MS = 5;
 
 export const newToken = () => randomBytes(18).toString('base64url');
 const newPlayerId = () => 'p_' + randomBytes(5).toString('hex');
@@ -122,7 +142,13 @@ export class Room {
   private draftPicks = new Map<string, number[]>();
   private matches: Match[] = [];
   private currentMatch: number | null = null;
-  private fight: StubFight | null = null;
+  private fight: FightSim | null = null;
+  /** Server clock at sim tick 0 of the current fight. */
+  private fightT0 = 0;
+  private fightLoop: NodeJS.Timeout | null = null;
+  private lastFrameTick = -1;
+  /** Round trips to each phone, measured by the transport during matches. */
+  readonly lag = new LagTracker();
   /** Which of their 3 abilities each player has used at least once this game. */
   private abilityUsed = new Map<string, boolean[]>();
 
@@ -258,6 +284,7 @@ export class Room {
 
   close(): void {
     this.clearTimer();
+    this.stopFightLoop();
     this.closed = true;
   }
 
@@ -307,25 +334,42 @@ export class Room {
     if (this.phase !== 'tournament' && this.everyoneDone()) this.finishPhase();
   }
 
-  /** A gamepad press or release from a fighter in the current match. Ignored otherwise. */
-  input(playerId: string, button: FightButton, down: boolean): void {
+  /**
+   * A gamepad press or release from a fighter in the current match. Ignored otherwise.
+   * It lands in the simulation a little later, so both fighters' presses take equally long.
+   * `stamp` is when the finger moved on the server's clock, if the phone sent it.
+   */
+  input(playerId: string, button: FightButton, down: boolean, stamp?: number, now = Date.now()): void {
     if (this.closed || this.phase !== 'tournament' || !this.fight) return;
     if (this.current()?.status !== 'fighting') return;
-    const hit = this.fight.input(playerId, button, down);
-    if (hit && hit.abilitySlot !== null) {
-      const used = this.abilityUsed.get(playerId) ?? [false, false, false];
-      used[hit.abilitySlot] = true;
-      this.abilityUsed.set(playerId, used);
-    }
-    this.touch();
-    if (hit) this.opts.onHit?.(hit);
-    if (this.fight.over) this.endFight();
+    const me = this.fight.side(playerId);
+    if (!me) return;
+    const foe = this.fight.foe(me);
+    const at = this.lag.applyAt(playerId, foe.id, now, stamp);
+    this.fight.queueInput(playerId, button, down, (at - this.fightT0) / TICK_MS);
+    // Run the loop now in case this press is due already (keeps the delay as small as possible).
+    this.runFight();
   }
 
   releaseAll(playerId: string): void {
     if (!this.fight?.side(playerId)) return;
     this.fight.releaseAll(playerId);
-    this.touch();
+  }
+
+  /** The transport measured a round trip to this player's phone. */
+  notePing(playerId: string, rttMs: number): void {
+    const before = this.lag.ping(playerId);
+    this.lag.addSample(playerId, rttMs);
+    const after = this.lag.ping(playerId);
+    // Phones show their ping during a fight; only resend when it moved noticeably.
+    if (this.fight && (before === null || Math.abs((after ?? 0) - before) >= 5)) this.touch();
+  }
+
+  /** Players whose phones should be pinged now: the two fighters of the current match. */
+  pingTargets(): string[] {
+    if (this.phase !== 'tournament') return [];
+    const m = this.current();
+    return m && m.status !== 'done' ? [m.a, m.b] : [];
   }
 
   /** The 3 abilities a player drafted (available from the tournament on). */
@@ -448,16 +492,99 @@ export class Room {
 
   private beginFight(): void {
     const m = this.current()!;
+    const t = this.opts.timings;
     m.status = 'fighting';
-    this.fight = new StubFight(m.a, m.b, (id) => (this.kit(id) ?? []).map((k) => k.cooldown));
-    this.setDeadline(this.opts.timings.fightMs);
+    this.fight = new FightSim(m.a, m.b, (id) => (this.kit(id) ?? []).map((k) => k.cooldown), {
+      introTicks: Math.round(t.fightIntroMs / TICK_MS),
+      fightTicks: Math.round(t.fightMs / TICK_MS),
+    });
+    this.fightT0 = Date.now();
+    this.lastFrameTick = -1;
+    // The loop ends the fight itself (KO or time up, then a short slow-motion ending).
+    this.clearTimer();
+    this.deadline = this.fightT0 + t.fightIntroMs + t.fightMs;
+    this.stopFightLoop();
+    this.fightLoop = setInterval(() => this.runFight(), LOOP_MS);
+    this.fightLoop.unref?.();
     this.touch();
+    this.runFight();
+  }
+
+  /** Catch the simulation up with the clock, then send a frame if one is due. */
+  private runFight(now = Date.now()): void {
+    const f = this.fight;
+    if (!f || this.closed) return;
+    const target = Math.floor((now - this.fightT0) / TICK_MS);
+    let changed = false;
+    const wasDecided = f.decided;
+    while (f.tick < target && !f.over) {
+      const { hits, casts } = f.step();
+      for (const c of casts) {
+        const id = c.side === 'a' ? f.a.id : f.b.id;
+        const used = this.abilityUsed.get(id) ?? [false, false, false];
+        used[c.slot] = true;
+        this.abilityUsed.set(id, used);
+        changed = true;
+      }
+      for (const h of hits) {
+        changed = true;
+        this.opts.onHit?.(this.toFightHit(h));
+      }
+    }
+    if (f.decided && !wasDecided) {
+      // Freeze the clock on screens at the moment of the KO.
+      this.deadline = null;
+      changed = true;
+    }
+    if (f.tick - this.lastFrameTick >= 2 || f.over) {
+      this.lastFrameTick = f.tick;
+      this.opts.onFrame?.(this.fightFrame());
+    }
+    if (f.over) return this.endFight();
+    if (changed) this.touch();
+  }
+
+  private toFightHit(h: SimHit): FightHit {
+    const f = this.fight!;
+    const att = h.attacker === 'a' ? f.a : f.b;
+    const vic = h.victim === 'a' ? f.a : f.b;
+    return {
+      attackerId: att.id,
+      victimId: vic.id,
+      abilitySlot: h.abilitySlot,
+      hit: { move: h.move, damage: h.damage, blocked: h.blocked, hp: h.hp },
+    };
+  }
+
+  fightFrame(): FightFrame {
+    const f = this.fight!;
+    const introLeft = f.fightStartTick - f.tick;
+    return {
+      matchIndex: this.currentMatch ?? 0,
+      tick: f.tick,
+      phase: f.phase === 'over' ? (f.winner && f.a.hp > 0 && f.b.hp > 0 ? 'timeup' : 'ko') : f.phase,
+      timeLeftMs: Math.round(f.timeLeftTicks * TICK_MS),
+      countdown: f.phase === 'intro' ? Math.ceil((introLeft * TICK_MS) / 1000) : f.tick - f.fightStartTick < 45 ? 0 : null,
+      a: f.fighterFrame(f.a, this.lag.ping(f.a.id)),
+      b: f.fighterFrame(f.b, this.lag.ping(f.b.id)),
+      projectiles: f.projectileFrames(),
+      fx: f.takeFx(),
+      winner: f.winner,
+      inputDelayMs: Math.max(this.lag.inputDelay(f.a.id, f.b.id), this.lag.inputDelay(f.b.id, f.a.id)),
+      serverNow: Date.now(),
+    };
+  }
+
+  private stopFightLoop(): void {
+    if (this.fightLoop) clearInterval(this.fightLoop);
+    this.fightLoop = null;
   }
 
   /** KO or time up: more health left wins; a draw is a coin flip. */
   private endFight(): void {
     const m = this.current()!;
     const f = this.fight;
+    this.stopFightLoop();
     const hpA = f?.a.hp ?? 100;
     const hpB = f?.b.hp ?? 100;
     const aWins = hpA === hpB ? this.opts.random() < 0.5 : hpA > hpB;
@@ -526,6 +653,7 @@ export class Room {
     this.draftPicks.clear();
     this.matches = [];
     this.currentMatch = null;
+    this.stopFightLoop();
     this.fight = null;
     this.abilityUsed.clear();
   }
@@ -586,10 +714,8 @@ export class Room {
           winnerId: m.winnerId,
           hpLeft: m.hpLeft,
           hp: index === this.currentMatch && this.fight ? { a: this.fight.a.hp, b: this.fight.b.hp } : null,
-          held:
-            index === this.currentMatch && this.fight
-              ? { a: [...this.fight.a.held], b: [...this.fight.b.held] }
-              : null,
+          // Held buttons travel in fight frames now (30/s); room states only go out on changes.
+          held: null,
         })),
       };
     }
@@ -638,10 +764,19 @@ export class Room {
     };
   }
 
-  private fightView(playerId: string) {
+  private fightView(playerId: string): FightView {
     const f = this.fight!;
     const me = f.side(playerId)!;
-    return { hp: me.hp, opponentHp: f.other(playerId).hp, readyAt: [...me.readyAt] };
+    const foe = f.foe(me);
+    const ms = (tick: number) => (tick > f.tick ? Math.round(this.fightT0 + tick * TICK_MS) : 0);
+    return {
+      hp: me.hp,
+      opponentHp: foe.hp,
+      readyAt: me.abilityReadyTick.map(ms),
+      startsAt: Math.round(this.fightT0 + f.fightStartTick * TICK_MS),
+      pingMs: this.lag.ping(playerId),
+      inputDelayMs: this.lag.inputDelay(me.id, foe.id),
+    };
   }
 
   private nextMatchFor(playerId: string) {

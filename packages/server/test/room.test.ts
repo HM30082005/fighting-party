@@ -129,13 +129,17 @@ describe('round flow with timeouts', () => {
   });
 });
 
-describe('stub fight', () => {
-  it('a KO ends the match, the winner keeps their health, cooldowns block ability spam', () => {
+describe('fight in a room', () => {
+  function fightingRoom(timings = DEFAULT_TIMINGS) {
     vi.useFakeTimers();
-    const hits: unknown[] = [];
-    const room = new Room('BCDF', { timings: DEFAULT_TIMINGS, random: () => 0.1, onChange: () => {}, onHit: (h) => hits.push(h) });
-    const a = room.addPlayer('Ana');
-    const b = room.addPlayer('Ben');
+    const hits: { hit: { move: string; damage: number } }[] = [];
+    const frames: { phase: string; a: { hp: number } }[] = [];
+    const room = new Room('BCDF', {
+      timings, random: () => 0.1, onChange: () => {},
+      onHit: (h) => hits.push(h), onFrame: (f) => frames.push(f),
+    });
+    room.addPlayer('Ana');
+    room.addPlayer('Ben');
     room.start();
     room.skip();
     room.skip();
@@ -145,50 +149,69 @@ describe('stub fight', () => {
     room.submit(m.a, { phase: 'tournament', data: { ready: true } });
     room.submit(m.b, { phase: 'tournament', data: { ready: true } });
     expect(room.publicState('').tournament!.matches[0]!.status).toBe('fighting');
+    return { room, m, hits, frames, status: () => room.publicState('').tournament!.matches[0]! };
+  }
 
-    // Ability: hits once, then cools down.
+  it('counts down, runs the simulation, sends frames and ends on a KO', () => {
+    const { room, m, hits, frames, status } = fightingRoom();
+    // Presses during the 3-2-1 countdown do nothing.
+    room.input(m.a, 'punch', true);
+    room.input(m.a, 'punch', false);
+    vi.advanceTimersByTime(1000);
+    expect(frames.length).toBeGreaterThan(20);
+    expect(frames.at(-1)!.phase).toBe('intro');
+    vi.advanceTimersByTime(2100);
+    expect(frames.at(-1)!.phase).toBe('fight');
+    expect(hits).toHaveLength(0);
+
+    // Ability: a fireball crosses the arena, hits, then the slot cools down and its text is revealed.
     room.input(m.a, 'ab0', true);
     room.input(m.a, 'ab0', false);
-    room.input(m.a, 'ab0', true);
+    vi.advanceTimersByTime(1000);
     expect(hits).toHaveLength(1);
+    expect(hits[0]!.hit).toMatchObject({ move: 'ability', damage: 12 });
     expect(room.privateState(m.b)!.fight!.hp).toBe(88);
-
-    // Back kick: holding back (left for the fighter on the left) while kicking.
-    room.input(m.a, 'left', true);
-    room.input(m.a, 'kick', true);
-    expect((hits[1] as { hit: { move: string } }).hit.move).toBe('back kick');
-
-    // Punch spam is limited to one every 300 ms; keep punching until KO.
-    room.input(m.a, 'punch', true);
-    room.input(m.a, 'punch', true);
-    expect(hits).toHaveLength(3);
-    while (room.publicState('').tournament!.matches[0]!.status === 'fighting') {
-      vi.advanceTimersByTime(300);
-      room.input(m.a, 'punch', true);
-    }
-    const done = room.publicState('').tournament!.matches[0]!;
-    expect(done.winnerId).toBe(m.a);
-    expect(done.hpLeft).toEqual({ a: 100, b: 0 });
+    expect(room.privateState(m.a)!.fight!.readyAt[0]).toBeGreaterThan(Date.now());
     expect(room.kit(m.a)![0]!.description).toBeTruthy();
     expect(room.kit(m.a)![1]!.description).toBeNull();
-    expect([a.id, b.id]).toContain(m.a);
+
+    // Walk in and punch until the KO.
+    room.input(m.a, 'right', true);
+    for (let i = 0; i < 400 && status().status === 'fighting'; i++) {
+      room.input(m.a, 'punch', true);
+      vi.advanceTimersByTime(50);
+      room.input(m.a, 'punch', false);
+      vi.advanceTimersByTime(250);
+    }
+    const done = status();
+    expect(done.status).toBe('done');
+    expect(done.winnerId).toBe(m.a);
+    expect(done.hpLeft).toEqual({ a: 100, b: 0 });
+    room.close();
   });
 
   it('time up: more health wins', () => {
-    vi.useFakeTimers();
-    const room = new Room('BCDF', { timings: DEFAULT_TIMINGS, random: Math.random, onChange: () => {} });
-    room.addPlayer('Ana');
-    room.addPlayer('Ben');
-    room.start();
-    room.skip();
-    room.skip();
-    room.skip();
-    room.skip(); // waiting -> fighting
-    const m = room.publicState('').tournament!.matches[0]!;
-    room.input(m.b, 'punch', true);
-    vi.advanceTimersByTime(DEFAULT_TIMINGS.fightMs);
-    const done = room.publicState('').tournament!.matches[0]!;
+    const { room, m, status } = fightingRoom({ ...DEFAULT_TIMINGS, fightMs: 3000, fightIntroMs: 0 });
+    room.input(m.b, 'ab1', true);
+    vi.advanceTimersByTime(2000);
+    expect(status().status).toBe('fighting');
+    vi.advanceTimersByTime(4000); // time runs out, then the short ending plays
+    const done = status();
     expect(done.status).toBe('done');
     expect(done.winnerId).toBe(m.b);
+    room.close();
+  });
+
+  it('evens out lag: the closer phone\'s presses wait for the farther one', () => {
+    const { room, m } = fightingRoom({ ...DEFAULT_TIMINGS, fightIntroMs: 0 });
+    for (let i = 0; i < 5; i++) {
+      room.notePing(m.a, 20);
+      room.notePing(m.b, 160);
+    }
+    expect(room.privateState(m.a)!.fight!.inputDelayMs).toBe(150);
+    expect(room.privateState(m.b)!.fight!.inputDelayMs).toBe(80);
+    expect(room.privateState(m.a)!.fight!.pingMs).toBe(20);
+    expect(room.pingTargets().sort()).toEqual([m.a, m.b].sort());
+    room.close();
   });
 });

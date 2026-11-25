@@ -1,11 +1,12 @@
 import { randomInt } from 'node:crypto';
 import { ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from '@fp/shared';
-import { Room, type RoomOptions } from './Room.ts';
-import type { StubHit } from './stubFight.ts';
+import type { FightFrame } from '@fp/shared';
+import { Room, type FightHit, type RoomOptions } from './Room.ts';
 
-export interface RoomManagerOptions extends Omit<RoomOptions, 'onChange' | 'onHit'> {
+export interface RoomManagerOptions extends Omit<RoomOptions, 'onChange' | 'onHit' | 'onFrame'> {
   onChange: (room: Room) => void;
-  onHit?: (room: Room, hit: StubHit) => void;
+  onHit?: (room: Room, hit: FightHit) => void;
+  onFrame?: (room: Room, frame: FightFrame) => void;
   /** A room with nobody connected is deleted after this long. */
   roomIdleMs: number;
 }
@@ -33,6 +34,7 @@ export class RoomManager {
       onGameEnd: this.opts.onGameEnd,
       onChange: (r) => this.opts.onChange(r),
       onHit: (hit) => this.opts.onHit?.(room, hit),
+      onFrame: (frame) => this.opts.onFrame?.(room, frame),
     });
     this.rooms.set(code, room);
     return room;

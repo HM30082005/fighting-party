@@ -13,6 +13,7 @@ import {
   hostResumeSchema,
   playerJoinSchema,
   playerResumeSchema,
+  viewerWatchSchema,
 } from '@fp/shared';
 import Fastify from 'fastify';
 import QRCode from 'qrcode';
@@ -29,11 +30,13 @@ export interface GameServerOptions {
   random?: () => number;
   roomIdleMs?: number;
   sweepEveryMs?: number;
+  /** How often fighters' phones are pinged to measure lag. */
+  pingEveryMs?: number;
   logger?: boolean;
 }
 
 interface SocketData {
-  role?: 'host' | 'player';
+  role?: 'host' | 'player' | 'viewer';
   roomCode?: string;
   playerId?: string;
 }
@@ -100,6 +103,11 @@ export async function createGameServer(options: GameServerOptions = {}) {
       const sid = room.players.get(victimId)?.socketId;
       if (sid) io.to(sid).emit('fight:hit', hit);
     },
+    // Fight frames go to the big screen only; phones get health and cooldowns via their private state.
+    onFrame: (room, frame) => {
+      const to = io.to(`watch:${room.code}`);
+      (room.hostSocketId ? to.to(room.hostSocketId) : to).volatile.emit('fight:frame', frame);
+    },
     onGameEnd: (summary) => {
       try {
         storage.recordGame(summary);
@@ -130,6 +138,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
     return { ok: true, code: room.code, phase: room.phase, players: room.players.size, colors: PLAYER_COLORS, taken };
   });
   app.get('/host', (_req, reply) => reply.sendFile('host.html'));
+  // Spectator page for friends far away: the same big screen, live from the server (no stream delay).
+  app.get('/watch', (_req, reply) => reply.sendFile('host.html'));
   app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
   app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
     const room = manager.get(req.params.code);
@@ -341,12 +351,27 @@ export async function createGameServer(options: GameServerOptions = {}) {
       if (role !== 'player' || !playerId || !roomCode || !allowInput()) return;
       const parsed = fightInputSchema.safeParse(input);
       if (!parsed.success) return;
-      manager.get(roomCode)?.input(playerId, parsed.data.button, parsed.data.down);
+      manager.get(roomCode)?.input(playerId, parsed.data.button, parsed.data.down, parsed.data.t);
     });
     socket.on('player:releaseAll', () => {
       const { roomCode, role, playerId } = socket.data;
       if (role === 'player' && playerId && roomCode) manager.get(roomCode)?.releaseAll(playerId);
     });
+
+    // Spectators (/watch): get the public room state, fight frames and reactions. No controls.
+    socket.on(
+      'viewer:watch',
+      handle((input: unknown) => {
+        const { roomCode } = parse(viewerWatchSchema, input);
+        const room = manager.get(roomCode);
+        if (!room) throw new GameError('No room with that code. Check the code on the big screen.');
+        if (socket.data.roomCode) throw new GameError('Already following a room.');
+        socket.data = { role: 'viewer', roomCode: room.code };
+        void socket.join(`room:${room.code}`);
+        void socket.join(`watch:${room.code}`);
+        socket.emit('room:state', room.publicState(joinUrlFor(room.code)));
+      }),
+    );
 
     const allowReaction = rateLimiter(2, 4);
     socket.on(
@@ -356,7 +381,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
         if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
         const { emoji } = parse(reactionSchema, input);
         if (!allowReaction()) throw new GameError('Easy there!');
-        if (room.hostSocketId) io.to(room.hostSocketId).emit('room:reaction', { playerId: socket.data.playerId, emoji });
+        const to = io.to(`watch:${room.code}`);
+        (room.hostSocketId ? to.to(room.hostSocketId) : to).emit('room:reaction', { playerId: socket.data.playerId, emoji });
       }),
     );
 
@@ -370,6 +396,21 @@ export async function createGameServer(options: GameServerOptions = {}) {
   });
 
   const sweeper = setInterval(() => manager.sweep(), options.sweepEveryMs ?? 10_000);
+  // Measure the round trip to both fighters' phones while a match is on (see fight/lag.ts).
+  const pinger = setInterval(() => {
+    for (const room of manager.all()) {
+      for (const playerId of room.pingTargets()) {
+        const sid = room.players.get(playerId)?.socketId;
+        const sock = sid ? io.sockets.sockets.get(sid) : undefined;
+        if (!sock) continue;
+        const t0 = performance.now();
+        sock.timeout(3000).emit('net:ping', (err: Error | null) => {
+          if (!err) room.notePing(playerId, performance.now() - t0);
+        });
+      }
+    }
+  }, options.pingEveryMs ?? 1000);
+  pinger.unref?.();
   sweeper.unref();
 
   await app.listen({ port: options.port ?? 3030, host: options.host ?? '0.0.0.0' });
@@ -395,6 +436,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     },
     async close() {
       clearInterval(sweeper);
+      clearInterval(pinger);
       for (const room of manager.all()) manager.delete(room.code);
       await new Promise<void>((r) => io.close(() => r()));
       await app.close().catch(() => {});

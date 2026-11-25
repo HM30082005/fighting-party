@@ -49,6 +49,22 @@ export type FightButton = (typeof FIGHT_BUTTONS)[number];
 
 export const FIGHT_MAX_HP = 100;
 
+/** Stage 4: the server simulates fights at 60 ticks/s and sends the big screen 30 frames/s. */
+export const FIGHT_TICK_HZ = 60;
+export const FIGHT_FRAME_HZ = 30;
+/** Round length once the 3-2-1 countdown is over. */
+export const FIGHT_TIME_S = 90;
+/** The arena in big-screen pixels: x runs 0..width, heights are measured up from the floor. */
+export const ARENA_WIDTH = 1600;
+
+/** What a fighter is doing, so the screen knows which pose to draw. */
+export const FIGHTER_POSES = [
+  'idle', 'walk', 'crouch', 'jump', 'block', 'crouchBlock',
+  'punch', 'kick', 'backKick', 'lowKick', 'airPunch', 'airKick', 'cast',
+  'hit', 'blockHit', 'down', 'ko', 'win',
+] as const;
+export type FighterPose = (typeof FIGHTER_POSES)[number];
+
 /** Emoji players can send to the big screen between fights. */
 export const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'] as const;
 export type Reaction = (typeof REACTIONS)[number];
@@ -83,6 +99,10 @@ export type PlayerResumeInput = z.input<typeof playerResumeSchema>;
 export const hostResumeSchema = z.object({ roomCode, hostToken: token });
 export type HostResumeInput = z.input<typeof hostResumeSchema>;
 
+/** A spectator page (/watch) following a room: sees the big screen live, controls nothing. */
+export const viewerWatchSchema = z.object({ roomCode });
+export type ViewerWatchInput = z.input<typeof viewerWatchSchema>;
+
 export const hostKickSchema = z.object({ playerId: z.string().min(1).max(64) });
 
 /** Round 1 (stub). Later stages add photo upload or a saved preset. */
@@ -112,6 +132,8 @@ export const tournamentSubmissionSchema = z.object({ ready: z.literal(true) });
 export const fightInputSchema = z.object({
   button: z.enum(FIGHT_BUTTONS),
   down: z.boolean(),
+  /** When the finger moved, on the server's clock (the phone keeps its clock in sync). Optional. */
+  t: z.number().finite().optional(),
 });
 export type FightInput = z.infer<typeof fightInputSchema>;
 
@@ -211,6 +233,67 @@ export interface FightView {
   opponentHp: number;
   /** Server epoch ms when each ability (ab0-ab2) is ready again; 0 = ready. */
   readyAt: number[];
+  /** Server epoch ms when the 3-2-1 countdown ends and inputs start to count. */
+  startsAt: number;
+  /** Your phone's measured round trip, and the delay added to even out both fighters. */
+  pingMs: number | null;
+  inputDelayMs: number;
+}
+
+/** One fighter in a fight frame. x is the centre in arena pixels, alt the height of the feet above the floor. */
+export interface FighterFrame {
+  x: number;
+  alt: number;
+  /** 1 = facing right, -1 = facing left. */
+  face: 1 | -1;
+  pose: FighterPose;
+  /** Ticks since this pose started (drives the animation). */
+  poseTick: number;
+  hp: number;
+  held: FightButton[];
+  /** Measured round trip to this fighter's phone in ms, null until known. */
+  ping: number | null;
+}
+
+export interface ProjectileFrame {
+  id: number;
+  x: number;
+  alt: number;
+  dir: 1 | -1;
+  owner: 'a' | 'b';
+}
+
+/** Something to flash on screen: a hit spark, a block, a trip. */
+export interface FightFx {
+  kind: 'hit' | 'block' | 'trip';
+  x: number;
+  alt: number;
+  damage: number;
+  move: string;
+  victim: 'a' | 'b';
+  tick: number;
+}
+
+/** The big screen gets one of these 30 times a second while a match is fought. */
+export interface FightFrame {
+  matchIndex: number;
+  tick: number;
+  /** intro = 3-2-1 countdown, fight, ko / timeup = the slow-motion ending before results. */
+  phase: 'intro' | 'fight' | 'ko' | 'timeup';
+  /** Ms of fight time left (frozen during the ending). */
+  timeLeftMs: number;
+  /** Seconds left in the countdown during the intro (3, 2, 1), 0 for FIGHT!. */
+  countdown: number | null;
+  a: FighterFrame;
+  b: FighterFrame;
+  projectiles: ProjectileFrame[];
+  /** Effects that happened since the last frame. */
+  fx: FightFx[];
+  /** Winner once decided: 'a', 'b' or 'draw'. */
+  winner: 'a' | 'b' | 'draw' | null;
+  /** Extra delay added to inputs so both fighters' presses take the same time to land. */
+  inputDelayMs: number;
+  serverNow: number;
 }
 
 /** What only one player sees. */
@@ -274,6 +357,8 @@ export interface ClientToServerEvents {
   'host:restart': (ack: Ack) => void;
   'host:close': (ack: Ack) => void;
 
+  'viewer:watch': (input: ViewerWatchInput, ack: Ack) => void;
+
   'player:join': (input: PlayerJoinInput, ack: Ack<PlayerJoined>) => void;
   'player:resume': (input: PlayerResumeInput, ack: Ack<PlayerJoined>) => void;
   'player:start': (ack: Ack) => void;
@@ -299,4 +384,8 @@ export interface ServerToClientEvents {
   'fight:hit': (hit: HitEvent) => void;
   /** An emoji a player sent, for the big screen. */
   'room:reaction': (r: { playerId: string; emoji: string }) => void;
+  /** Live fight positions for the big screen, 30 times a second. */
+  'fight:frame': (frame: FightFrame) => void;
+  /** The server measures each phone's round trip during matches; the phone just answers. */
+  'net:ping': (ack: () => void) => void;
 }

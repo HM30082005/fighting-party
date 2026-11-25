@@ -22,7 +22,24 @@
   const params = new URLSearchParams(location.search);
   const root = document.getElementById('root');
 
-  if (params.has('demo')) {
+  if (location.pathname === '/watch') {
+    // Spectator page: follow a room by its code. Shows the big screen with no host controls.
+    const socket = io();
+    let code = (params.get('room') || '').toUpperCase();
+    const watch = async (c) => {
+      code = String(c || '').trim().toUpperCase();
+      const res = await emit(socket, 'viewer:watch', { roomCode: code });
+      if (!res.ok) { view.render(null); view.startError(res.error); return; }
+      history.replaceState(null, '', `/watch?room=${code}`);
+    };
+    const view = createHostView(root, { watch: true, code, onWatch: watch });
+    socket.on('connect', () => { view.setOnline(true); if (code) watch(code); });
+    socket.on('disconnect', () => view.setOnline(false));
+    socket.on('room:state', (s) => view.render(s));
+    socket.on('fight:frame', (f) => view.frame(f));
+    socket.on('room:reaction', ({ playerId, emoji }) => view.reaction(playerId, emoji));
+    socket.on('room:closed', () => { view.render(null); view.startError('The host closed the room.'); });
+  } else if (params.has('demo')) {
     // Preview every screen with made-up players: /host?demo or /host?demo=fight
     const { runDemo } = await import('/host-demo.js');
     runDemo(createHostView(root), params.get('demo') || 'lobby');
@@ -62,6 +79,7 @@
     socket.on('disconnect', () => view.setOnline(false));
     socket.on('room:state', (s) => view.render(s));
     socket.on('room:reaction', ({ playerId, emoji }) => view.reaction(playerId, emoji));
+    socket.on('fight:frame', (f) => view.frame(f));
     socket.on('session:replaced', () => { view.toast('This room was opened in another tab.'); });
     socket.on('room:closed', () => { sessionStorage.removeItem('fp-host'); view.render(null); });
   }

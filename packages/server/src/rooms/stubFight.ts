@@ -1,4 +1,7 @@
 /**
+ * NOT USED ANY MORE: stage 4 replaced this with src/fight/FightSim.ts. Kept only because files in
+ * the project folder are never deleted by Claude; safe to delete.
+ *
  * A playable stand-in for the real fight (stage 4), so phones can drive matches now.
  * No positions or hitboxes: every attack lands, block cuts damage by 80%, abilities
  * hit for 12 and then go on cooldown. Stage 4 replaces this with the 60 tick/s simulation
