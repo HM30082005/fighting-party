@@ -133,6 +133,7 @@ export function createHostView(root, handlers = {}) {
       <div class="menu">
         <button class="px-btn big" id="createBtn">Create room</button>
         <button class="px-btn dark big" id="fsBtn">Full screen</button>
+        ${handlers.aiStatus ? '<a class="px-btn dark" id="aiBtn" href="/settings">AI settings</a><div class="ai-chip" id="aiChip"></div>' : ''}
         <div class="err" id="startError"></div>
       </div>
       <div class="footer-note">Up to 8 fighters · everyone plays on their phone</div>`;
@@ -339,6 +340,14 @@ export function createHostView(root, handlers = {}) {
     if (create) create.onclick = () => handlers.onCreate?.();
     const fs = root.querySelector('#fsBtn');
     if (fs) fs.onclick = () => document.documentElement.requestFullscreen?.().catch(() => {});
+    const chip = root.querySelector('#aiChip');
+    if (chip) {
+      handlers.aiStatus().then((st) => {
+        if (!st) return;
+        chip.textContent = st.text;
+        chip.className = `ai-chip ${st.ok ? 'ok' : 'bad'}`;
+      }).catch(() => {});
+    }
     const start = root.querySelector('#startBtn');
     if (start) start.onclick = () => handlers.onStart?.();
     const again = root.querySelector('#againBtn');

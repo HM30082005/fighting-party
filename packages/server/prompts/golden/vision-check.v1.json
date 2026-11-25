@@ -1,0 +1,7 @@
+{
+  "cases": [
+    { "name": "red circle", "shape": "circle", "color": "red" },
+    { "name": "blue triangle", "shape": "triangle", "color": "blue" },
+    { "name": "green square", "shape": "square", "color": "green" }
+  ]
+}

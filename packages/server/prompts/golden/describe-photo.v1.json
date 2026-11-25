@@ -1,0 +1,7 @@
+{
+  "note": "Real photos of friends are not stored in the repo. Put your own test photos in packages/server/data/golden-photos/ (jpg/png/webp) and they are added as extra cases that must give a usable sheet.",
+  "cases": [
+    { "name": "drawn stick figure", "image": "figure", "expect": { "usable": true } },
+    { "name": "a plain shape is not a fighter", "image": "shape:square:green", "expect": { "usable": false } }
+  ]
+}

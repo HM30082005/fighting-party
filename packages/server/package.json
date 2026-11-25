@@ -7,9 +7,12 @@
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts --no-tunnel --no-open",
     "test": "vitest run",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p .",
+    "ai:golden": "tsx src/ai/golden.ts",
+    "ai:lock": "tsx src/ai/lock.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@fastify/static": "^10.1.12",
     "@fontsource/press-start-2p": "5.3.0",
     "@fontsource/vt323": "5.3.0",

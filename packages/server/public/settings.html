@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI settings · Party Fighter</title>
+  <link rel="stylesheet" href="/theme/theme.css" />
+  <link rel="stylesheet" href="/settings.css" />
+</head>
+<body>
+<canvas class="px-bg" id="bg" aria-hidden="true"></canvas>
+<main id="page">
+  <header class="top">
+    <a class="px-btn dark" href="/host">◀ Back</a>
+    <h1 class="px-title">AI settings</h1>
+  </header>
+
+  <section class="px-panel px-notch intro">
+    <p>The game uses an AI to turn photos into fighters and to write abilities. It runs on <b>this computer</b> with
+      the AI app you're already signed in to, so it doesn't cost extra. Pick a first choice, tick backups, and press
+      <b>Test</b>: each test sends one short text and one small picture.</p>
+    <p class="muted" id="chainLine"></p>
+  </section>
+
+  <section id="providers"></section>
+
+  <section class="px-panel px-notch">
+    <div class="px-label">Try a photo</div>
+    <p>Pick a photo of a person (or anything with arms and legs). The AI writes the character sheet a fighter will be drawn from in stage 6. Uses your first choice, then backups.</p>
+    <div class="row">
+      <label class="file px-btn dark">Choose photo<input type="file" id="photo" accept="image/*" hidden></label>
+      <input id="photoName" maxlength="24" placeholder="Player name" value="Test player">
+      <button class="px-btn" id="photoBtn" disabled>Describe it</button>
+    </div>
+    <div class="photo-out">
+      <img id="photoPreview" alt="" hidden>
+      <div id="photoResult"></div>
+    </div>
+  </section>
+
+  <section class="px-panel px-notch">
+    <div class="px-label">More</div>
+    <div class="grid2">
+      <label>AI calls at the same time
+        <select id="concurrency"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+      <label>Give up on one call after (seconds)
+        <input id="timeoutSec" type="number" min="20" max="600" step="10"></label>
+      <label class="check"><input id="startupCheck" type="checkbox"> Test the AI when the game starts</label>
+    </div>
+    <p class="muted" id="stats"></p>
+  </section>
+</main>
+<div id="toast" hidden></div>
+<script type="module" src="/settings.js"></script>
+</body>
+</html>

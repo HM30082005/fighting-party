@@ -12,7 +12,9 @@
     "start": "pnpm --filter @fp/server start",
     "dev": "pnpm --filter @fp/server dev",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "ai:golden": "pnpm --filter @fp/server ai:golden",
+    "ai:lock": "pnpm --filter @fp/server ai:lock"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

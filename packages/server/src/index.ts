@@ -4,12 +4,15 @@
  * prints the links and opens the host page in the browser.
  *
  * Flags: --no-tunnel (LAN / same machine only), --no-open (don't open a browser),
- *        --port <n> (default 3030). Env: PORT, DB_PATH.
+ *        --port <n> (default 3030), --no-ai-check (skip the AI test call at start).
+ * Env: PORT, DB_PATH.
  */
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import QRCode from 'qrcode';
 import { createGameServer, lanAddress } from './app.ts';
+import { checkAiTask } from './ai/tasks.ts';
+import { PROVIDER_LABELS } from './ai/types.ts';
 import { startTunnel, type TunnelHandle } from './tunnel.ts';
 
 const args = process.argv.slice(2);
@@ -59,6 +62,19 @@ if (useTunnel) {
 }
 
 if (openBrowser) openInBrowser(`${server.localUrl}/host`);
+
+// Stage 5: one tiny AI call so problems (not installed, logged out, limits) show up before a game.
+if (server.ai.settings.get().startupCheck && !flag('no-ai-check')) {
+  const first = server.ai.settings.chain()[0]!;
+  log(`AI: checking ${PROVIDER_LABELS[first]}... (AI settings: ${server.localUrl}/settings)`);
+  server.ai
+    .run(checkAiTask(2, 3))
+    .then((r) => {
+      const who = r.source === first ? 'ready' : `not answering, using ${PROVIDER_LABELS[r.source as keyof typeof PROVIDER_LABELS] ?? r.source} instead`;
+      log(`AI: ${PROVIDER_LABELS[first]} ${who} (${(r.ms / 1000).toFixed(1)} s).`);
+    })
+    .catch((e: Error) => log(`AI: no provider answered. Open ${server.localUrl}/settings to fix it. (${e.message.slice(0, 300)})`));
+}
 
 let shuttingDown = false;
 async function shutdown() {

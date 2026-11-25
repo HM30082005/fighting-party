@@ -1,6 +1,6 @@
 import { networkInterfaces } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import fastifyStatic from '@fastify/static';
 import {
@@ -18,6 +18,8 @@ import {
 import Fastify from 'fastify';
 import QRCode from 'qrcode';
 import { Server, type Socket } from 'socket.io';
+import { AIService } from './ai/AIService.ts';
+import { registerAIRoutes } from './ai/routes.ts';
 import { DEFAULT_TIMINGS, GameError, type Room, type Timings } from './rooms/Room.ts';
 import { RoomManager } from './rooms/RoomManager.ts';
 import { Storage } from './storage.ts';
@@ -33,6 +35,8 @@ export interface GameServerOptions {
   /** How often fighters' phones are pinged to measure lag. */
   pingEveryMs?: number;
   logger?: boolean;
+  /** The AI layer (stage 5). Default: settings and cache in the database's folder (memory only for an in-memory db). */
+  ai?: AIService;
 }
 
 interface SocketData {
@@ -78,6 +82,10 @@ function rateLimiter(perSecond: number, burst: number) {
 export async function createGameServer(options: GameServerOptions = {}) {
   const timings: Timings = { ...DEFAULT_TIMINGS, ...options.timings };
   const storage = new Storage(options.dbPath ?? ':memory:');
+  const dbPath = options.dbPath ?? ':memory:';
+  const ai =
+    options.ai ??
+    new AIService({ dataDir: dbPath === ':memory:' ? null : dirname(resolve(dbPath)), log: (m) => console.log(`[party] ${m}`) });
   const app = Fastify({ logger: options.logger ?? false });
 
   let publicBaseUrl = '';
@@ -138,6 +146,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     return { ok: true, code: room.code, phase: room.phase, players: room.players.size, colors: PLAYER_COLORS, taken };
   });
   app.get('/host', (_req, reply) => reply.sendFile('host.html'));
+  registerAIRoutes(app, ai);
   // Spectator page for friends far away: the same big screen, live from the server (no stream delay).
   app.get('/watch', (_req, reply) => reply.sendFile('host.html'));
   app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
@@ -424,6 +433,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     io,
     manager,
     storage,
+    ai,
     port,
     localUrl,
     /** Change the address shown in join links and QR codes (e.g. once the tunnel is up). */

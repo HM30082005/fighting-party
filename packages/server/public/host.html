@@ -52,7 +52,19 @@
       if (!res.ok) view.toast(res.error);
       return res;
     };
+    // Short AI status for the title menu: which AI answers, or what to fix.
+    const aiStatus = async () => {
+      const res = await fetch('/api/ai/status');
+      if (!res.ok) return null;
+      const st = await res.json();
+      const first = st.providers.find((p) => p.id === st.chain[0]);
+      const t = first?.lastTest;
+      if (t) return { ok: t.ok, text: t.ok ? `AI: ${first.label.split(' (')[0]} works` : `AI: ${first.label.split(' (')[0]} failed its test` };
+      if (first?.ready) return { ok: true, text: `AI: ${first.label.split(' (')[0]}` };
+      return { ok: false, text: `AI: ${first?.label.split(' (')[0] ?? 'none'} not set up` };
+    };
     const view = createHostView(root, {
+      aiStatus,
       async onCreate() {
         const res = await emit(socket, 'host:create');
         if (!res.ok) return view.startError(res.error);

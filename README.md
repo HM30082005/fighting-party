@@ -3,8 +3,8 @@
 A private Jackbox-style party fighting game. The host's laptop runs the game and shows the
 big screen (stream it on Discord); everyone else plays from their phone by opening a link.
 
-Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)** and
-**stage 4 (fighting core)**. Rounds still use placeholder content (no AI yet) and everyone shares one
+Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
+**stage 4 (fighting core)** and **stage 5 (AI layer)**. Rounds still use placeholder content (no AI yet) and everyone shares one
 placeholder fighter body, but fights are real: walking, jumping, punches, kicks, blocks and a fireball
 stand-in for abilities, simulated on the server and drawn live on the big screen.
 
@@ -27,7 +27,8 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 37 tests, incl. a simulated 4-player game, a phone-driven fight and a lag fairness check
+pnpm test           # 60 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
 
@@ -43,6 +44,37 @@ so two normal tabs of the same browser count as the same player).
 official `cloudflared` binary once (or uses one already installed, e.g. `brew install cloudflared`).
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
+
+## The AI layer (stage 5)
+
+The game asks an AI (text and photos in, JSON out; never an image-generation model) through one door,
+`AIService` in `packages/server/src/ai/`. Open **http://localhost:3030/settings** on the host computer
+(or **AI settings** on the title screen) to pick who answers:
+
+| Provider | Uses | Cost |
+| --- | --- | --- |
+| **Claude Code** (default first choice) | `claude -p` on this computer, your Claude plan login | counts towards your plan's limits |
+| **Codex** (default backup) | `codex exec` on this computer, your ChatGPT plan login | counts towards your plan's limits |
+| Anthropic API key / OpenAI API key | a key you type in (kept in `data/ai-settings.json`, never sent back to the browser) | pay per use, only if ticked |
+| Fake | made-up answers, no AI | free, for offline testing |
+
+- One-time setup: install Claude Code, open Terminal, run `claude` once and log in. The game finds it on PATH or in
+  the usual install folders; the settings page takes a full path too.
+- **Test** sends one short text and one small picture (a random coloured shape the AI must name correctly).
+  **Try a photo** turns any photo into the character sheet a fighter will be drawn from in stage 6.
+- `pnpm start` runs a tiny check call at start and prints whether the AI works (`--no-ai-check` skips it).
+- Every answer is checked against a Zod schema. A bad answer is retried on the same AI with the errors fed back
+  (3 tries), then the next AI in the order is tried; logged out / usage limit / not installed skip straight to the
+  next. If all fail, the game uses a built-in fallback for that step so a round never gets stuck.
+- At most 3 calls run at once (settings: 1 to 4); answers are cached in `data/ai-cache/` so a crash or restart
+  never repeats a call.
+- The CLIs run with no tools, no MCP servers, no saved session, in an empty temp folder, and without
+  `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` in their environment, so they only answer and never bill an API key.
+- The settings API only answers this computer (http://localhost), never the tunnel or the Wi-Fi.
+- **Prompts are locked files** in `packages/server/prompts/` (`check-ai`, `vision-check`, `describe-photo` so far).
+  Never edit one: copy it to the next version (`describe-photo.v2.md`), run `pnpm ai:golden --prompt describe-photo`,
+  then `pnpm ai:lock`. A test fails if a locked prompt changes. Put your own test photos in
+  `packages/server/data/golden-photos/` (not committed) to add them to the photo golden set.
 
 ## Fights (stage 4)
 
@@ -116,6 +148,8 @@ Plain HTML/CSS/JS modules in `packages/controller/public` (no build step), serve
 | Fight simulation, lag evening-out (stage 4) | `packages/server/src/fight/` |
 | Live fight drawing, placeholder fighter (stage 4) | `packages/server/public/fight-view.js`, `theme/fighter.js` |
 | Shared look: background, fonts, buttons, pixel figures | `packages/server/public/theme/` |
+| AI layer: providers, validation, retries, cache, settings API (stage 5) | `packages/server/src/ai/`, `public/settings.*` |
+| Locked prompts and their golden sets (stage 5) | `packages/server/prompts/` |
 
 Rounds: lobby → 1 Create (placeholder fighter) → 2 Roast survey (3 placeholder questions about an
 assigned friend; nobody gets themselves) → 3 Blind draft (pick 3 of 5 placeholder cards) →
