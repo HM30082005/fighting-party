@@ -31,7 +31,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 133 tests, incl. a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # 136 tests, incl. a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -61,6 +61,11 @@ If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address
   of a later game, **Load saved fighter** (or **Load from a file**) brings it back: same look and abilities, last
   game's 3 picks pre-selected in the draft. Nobody gets asked about a saved fighter in round 2, but its player still
   writes about a friend. Saving again in the same game updates the entry.
+- **Managing saved fighters (host only).** **Saved fighters** on the title screen (or in the host bar while in the
+  lobby) opens **http://localhost:3030/fighters**: every saved fighter with its look and abilities, a **Download**
+  button (the same `.fighter.json` a phone can load with **Load from a file**) and **Delete** with a confirm step.
+  Like `/settings`, it only answers on the host computer, never through the tunnel or the Wi-Fi. Someone already
+  playing a fighter keeps it until that game ends.
 - **Bots: "I need more friends..."** The host adds bots in the lobby (Easy, Normal or Hard); they count toward the 8.
   - Fighter: a random saved fighter from the library (never one named like a person in the room, renamed
     "Robo-Name"), or, with an empty library, a character the AI invents from a random concept (`invent-character`

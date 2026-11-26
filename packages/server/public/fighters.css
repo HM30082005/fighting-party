@@ -1,0 +1,16 @@
+/* Saved fighters page: a grid of cards on top of the AI settings page styles. */
+.fighter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+.fcard { display: flex; flex-direction: column; gap: 8px; }
+.fcard.busy { opacity: 0.5; pointer-events: none; }
+.fcard .fig { display: flex; justify-content: center; background: rgba(0, 0, 0, 0.25); padding: 8px 0; }
+.fcard canvas { width: 144px; height: 198px; image-rendering: pixelated; }
+.fcard .broken-fig { height: 198px; display: flex; align-items: center; justify-content: center; font-size: 60px; color: var(--muted); }
+.fcard h2 { margin: 0; font-family: var(--px-title); font-size: 16px; color: var(--gold); overflow-wrap: anywhere; }
+.fcard .meta { font-size: 18px; color: var(--muted); }
+.fcard ul { margin: 0; padding-left: 20px; font-size: 18px; }
+.fcard .use { font-size: 18px; color: var(--sand-hi); }
+.fcard .btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: auto; }
+.fcard .btns .px-btn { font-size: 13px; padding: 10px 12px 13px; text-decoration: none; }
+.fcard .confirm { border: var(--u) solid var(--bad); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.fcard .confirm p { margin: 0; font-size: 19px; }
+.empty { text-align: center; }

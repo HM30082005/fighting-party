@@ -41,6 +41,7 @@ export function createHostView(root, handlers = {}) {
       <div id="reactions" aria-live="polite"></div>
       <div id="hostbar">
         <span class="hint">Host buttons hide when the mouse stops. Press H to show or hide.</span>
+        <button class="px-btn dark" id="libBtn" title="See and delete saved fighters (opens a new tab)">Saved fighters</button>
         <button class="px-btn dark" id="skipBtn">Skip</button>
         <button class="px-btn dark" id="restartBtn">New game</button>
         <button class="px-btn red" id="closeBtn">Close room</button>
@@ -84,6 +85,8 @@ export function createHostView(root, handlers = {}) {
   $('#skipBtn').onclick = () => handlers.onSkip?.();
   $('#restartBtn').onclick = () => handlers.onRestart?.();
   $('#closeBtn').onclick = () => handlers.onClose?.();
+  // The saved-fighter library opens in its own tab so the room keeps running here.
+  $('#libBtn').onclick = () => window.open('/fighters', '_blank');
 
   const player = (id) => state?.players.find((p) => p.id === id);
   const nameOf = (id) => player(id)?.name ?? '?';
@@ -151,6 +154,7 @@ export function createHostView(root, handlers = {}) {
       <div class="menu">
         <button class="px-btn big" id="createBtn">Create room</button>
         <button class="px-btn dark big" id="fsBtn">Full screen</button>
+        ${handlers.aiStatus ? '<a class="px-btn dark" id="fightersBtn" href="/fighters">Saved fighters</a>' : ''}
         ${handlers.aiStatus ? '<a class="px-btn dark" id="aiBtn" href="/settings">AI settings</a><div class="ai-chip" id="aiChip"></div>' : ''}
         <div class="err" id="startError"></div>
       </div>
@@ -435,6 +439,7 @@ export function createHostView(root, handlers = {}) {
     $('#skipBtn').hidden = !state || state.phase === 'lobby' || state.phase === 'results';
     $('#restartBtn').hidden = !state || state.phase === 'lobby';
     $('#closeBtn').hidden = !state;
+    $('#libBtn').hidden = !state || state.phase !== 'lobby' || !handlers.aiStatus;
     if (key === screenKey) return;
     screenKey = key;
     const phase = state?.phase ?? 'start';

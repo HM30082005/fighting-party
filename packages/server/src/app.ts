@@ -29,6 +29,7 @@ import { DEFAULT_TIMINGS, GameError, type Room, type RoomOptions, type Timings }
 import { RoomManager } from './rooms/RoomManager.ts';
 import { Storage } from './storage.ts';
 import { storageLibrary } from './presets/presets.ts';
+import { registerPresetRoutes } from './presets/routes.ts';
 import { createBotFighterMaker } from './bots/bots.ts';
 
 export interface GameServerOptions {
@@ -166,6 +167,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
   });
   app.get('/host', (_req, reply) => reply.sendFile('host.html'));
   registerAIRoutes(app, ai);
+  registerPresetRoutes(app, storage, manager);
   // Spectator page for friends far away: the same big screen, live from the server (no stream delay).
   app.get('/watch', (_req, reply) => reply.sendFile('host.html'));
   /** AI-drawn art of the drafted abilities (stage 9), fetched by the big screen when artVersion changes. */

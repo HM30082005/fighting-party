@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Saved fighters · Party Fighter</title>
+  <link rel="stylesheet" href="/theme/theme.css" />
+  <link rel="stylesheet" href="/settings.css" />
+  <link rel="stylesheet" href="/fighters.css" />
+</head>
+<body>
+<canvas class="px-bg" id="bg" aria-hidden="true"></canvas>
+<main id="page">
+  <header class="top">
+    <a class="px-btn dark" href="/host" id="backBtn">◀ Back</a>
+    <h1 class="px-title">Saved fighters</h1>
+  </header>
+
+  <section class="px-panel px-notch intro">
+    <p>Fighters players saved at the end of a game live on <b>this computer</b>. Players can pick them again in round 1,
+      and bots borrow them when they join. Deleting one removes it from this computer for good, so press
+      <b>Download</b> first if you might want it back (a phone can load the file with <b>Load from a file</b>).</p>
+    <p class="muted" id="countLine">Loading…</p>
+  </section>
+
+  <section id="list" class="fighter-grid"></section>
+</main>
+<div id="toast" hidden></div>
+<script type="module" src="/fighters.js"></script>
+</body>
+</html>
