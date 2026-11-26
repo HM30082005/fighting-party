@@ -214,3 +214,18 @@ body { font-family: var(--px-body); font-size: 30px; line-height: 1.15; }
 .spice .px-btn { font-size: 16px; padding: 8px 12px; text-align: left; }
 .spice-now { font-size: 30px; }
 .spice-tag { display: inline-block; margin-top: 14px; padding: 6px 14px; background: rgba(28, 14, 34, 0.6); }
+
+/* Stage 10: bots and ability awards */
+.crown.bot { background: #8fd3ff; color: #062033; }
+.plate .crown.bot + canvas { margin-top: 0; }
+.lobby-btns { display: flex; gap: 16px; align-items: center; margin-left: auto; }
+.friends { display: flex; gap: 10px; align-items: center; }
+.bot-pick { display: flex; gap: 10px; align-items: center; }
+.bot-pick[hidden] { display: none; }
+.bot-pick .px-label { margin-right: 4px; }
+.awards-head { margin-top: 22px; }
+.awards { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.award { display: flex; gap: 12px; align-items: center; font-size: 24px; line-height: 1.05; }
+.award .px-icon { width: 48px; height: 48px; image-rendering: pixelated; flex: none; }
+.award .px-icon.blank { display: grid; place-items: center; font-size: 30px; }
+.award .dim { font-size: 20px; color: var(--muted); }

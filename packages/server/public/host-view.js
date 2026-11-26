@@ -6,6 +6,7 @@ import { paintFigure } from '/theme/sprites.js';
 import { paintLook } from '/theme/fighter.js';
 import { createFightView } from '/fight-view.js';
 import { loadAbilityArt } from '/fight-effects.js';
+import { gridDataUrl } from '/theme/pixel-art.js';
 
 const STAGE_W = 1600;
 const STAGE_H = 900;
@@ -25,6 +26,7 @@ const SPICE = [
   ['nolimits', 'No limits', 'Anything goes except slurs and real threats'],
 ];
 const spiceName = (v) => (SPICE.find((x) => x[0] === v) ?? SPICE[2])[1];
+const BOT_LEVELS = [['easy', 'Easy', 'Slow, rarely blocks, mashes abilities'], ['normal', 'Normal', 'Blocks some, uses abilities in range'], ['hard', 'Hard', 'Quick, blocks a lot, plays its combos']];
 const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'PUNCH', kick: 'KICK', block: 'BLOCK', ab0: 'AB1', ab1: 'AB2', ab2: 'AB3' };
 
 /**
@@ -113,6 +115,7 @@ export function createHostView(root, handlers = {}) {
     const tag = opts.tag ?? '';
     return `<div class="plate ${p.connected ? '' : 'away'}" style="--pc:${esc(p.color)}">
       ${p.isVip && opts.vip !== false ? '<div class="crown" title="VIP">VIP</div>' : ''}
+      ${p.bot ? `<div class="crown bot" title="Bot">🤖 ${esc(p.bot[0].toUpperCase() + p.bot.slice(1))}</div>` : ''}
       ${fig(p, opts.scale ?? 6, opts.pose ?? 'idle')}
       <div class="nm">${esc(p.name)}</div>
       ${tag}
@@ -212,6 +215,14 @@ export function createHostView(root, handlers = {}) {
           <div class="px-label">Fighters <b>${s.players.length}/8</b></div>
           <div class="status">${need ? `Need ${need} more fighter${need > 1 ? 's' : ''} to start` : vip ? `<b style="color:${esc(vip.color)}">${esc(vip.name)}</b> (VIP) can start from their phone` : 'Ready to start'}</div>
           <div class="lobby-btns">
+            <div class="friends">
+              <button class="px-btn dark" id="friendsBtn" ${s.players.length >= 8 ? 'disabled' : ''}>I need more friends...</button>
+              <div class="bot-pick" id="botPick" hidden>
+                <span class="px-label">Bot</span>
+                ${BOT_LEVELS.map(([v, label, tip]) => `<button class="px-btn ${v === 'normal' ? '' : 'dark'}" data-bot="${v}" title="${esc(tip)}">${label}</button>`).join('')}
+                <button class="px-btn dark" id="botCancel" title="Cancel">✕</button>
+              </div>
+            </div>
             <button class="px-btn" id="startBtn" ${s.players.length < 2 ? 'disabled' : ''}>Start game</button>
           </div>
         </div>
@@ -330,6 +341,17 @@ export function createHostView(root, handlers = {}) {
       </div>`;
   }
 
+  /** The 3 abilities that won the most fights they were used in. */
+  function abilityAwards(t) {
+    const top = (t.abilityStats ?? []).filter((a) => a.fights > 0).slice(0, 3);
+    if (!top.length) return '';
+    return `<div class="px-label awards-head">Abilities of the night</div>
+      <div class="awards">${top.map((a) => `<div class="award">
+        ${a.icon ? `<img class="px-icon" alt="" src="${gridDataUrl(a.icon, 2)}">` : '<span class="px-icon blank">✨</span>'}
+        <div><b>${esc(a.name)}</b><div class="dim"><span style="color:${esc(colorOf(a.playerId))}">${esc(nameOf(a.playerId))}</span> · won ${a.wins} of ${a.fights} · used ${a.uses}×</div></div>
+      </div>`).join('')}</div>`;
+  }
+
   function resultsScreen() {
     const t = state.tournament;
     const order = t ? t.standings.map((x) => player(x.playerId)).filter(Boolean) : state.players;
@@ -349,6 +371,7 @@ export function createHostView(root, handlers = {}) {
         <div class="px-panel px-notch">
           <div class="px-label">Final standings</div>
           ${t ? standingsHtml(t) : ''}
+          ${t ? abilityAwards(t) : ''}
           <div class="end-btns">
             <button class="px-btn" id="againBtn">Play again</button>
           </div>
@@ -385,6 +408,17 @@ export function createHostView(root, handlers = {}) {
     }
     const start = root.querySelector('#startBtn');
     if (start) start.onclick = () => handlers.onStart?.();
+    const friends = root.querySelector('#friendsBtn');
+    // "I need more friends..." swaps itself for the 3 difficulty buttons.
+    const pickBot = (open) => {
+      root.querySelector('#botPick').hidden = !open;
+      friends.hidden = open;
+    };
+    if (friends) {
+      friends.onclick = () => pickBot(true);
+      root.querySelector('#botCancel').onclick = () => pickBot(false);
+      root.querySelectorAll('[data-bot]').forEach((b) => (b.onclick = () => { pickBot(false); handlers.onAddBot?.(b.dataset.bot); }));
+    }
     const again = root.querySelector('#againBtn');
     if (again) again.onclick = () => handlers.onRestart?.();
     root.querySelectorAll('[data-spice]').forEach((b) => (b.onclick = () => handlers.onSpice?.(b.dataset.spice)));

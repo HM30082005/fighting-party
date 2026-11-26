@@ -82,6 +82,7 @@
       onSkip: () => call('host:skip'),
       onRestart: () => { view.newSplash(); call('host:restart'); },
       onKick: (playerId) => call('host:kick', { playerId }),
+      onAddBot: (level) => call('host:addBot', { level }),
       async onClose() {
         await call('host:close');
         sessionStorage.removeItem('fp-host');

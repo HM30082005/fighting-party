@@ -309,6 +309,57 @@ describe('game server', () => {
     }
   });
 
+  it('stage 10: a bot from "I need more friends...", a whole game, then the fighter is saved and loaded', { timeout: 20_000 }, async () => {
+    const host = await client();
+    const hs = watch(host);
+    const { roomCode } = await call(host, 'host:create');
+    const c = await client();
+    const s = watch(c);
+    const me = await call(c, 'player:join', { roomCode, name: 'Misha' });
+    expect(await call(c, 'host:addBot', { level: 'hard' })).toMatchObject({ ok: false, error: /Only the host/ });
+    expect(await call(host, 'host:addBot', { level: 'nightmare' })).toMatchObject({ ok: false });
+    const bot = await call(host, 'host:addBot', { level: 'hard' });
+    expect(bot.ok).toBe(true);
+    await until(() => hs.pub?.players.length === 2);
+    expect(hs.pub!.players[1]).toMatchObject({ bot: 'hard', connected: true, isVip: false });
+    expect(hs.pub!.players[0]!.isVip).toBe(true);
+
+    expect((await call(host, 'host:start')).ok).toBe(true);
+    // The bot's fighter is invented by the (fake) AI; the person goes random.
+    await until(() => hs.pub?.players[1]?.look);
+    expect((await call(c, 'player:submit', { phase: 'create', data: { kind: 'random' } })).ok).toBe(true);
+    // One person and a bot: no survey, straight to the draft with abilities made from the character.
+    await until(() => s.priv?.phase === 'draft' && s.priv.draft?.status === 'ready', 8000);
+    expect((await call(c, 'player:submit', { phase: 'draft', data: { picks: [0, 1, 2] } })).ok).toBe(true);
+    await until(() => hs.pub?.phase === 'tournament');
+    await until(() => s.priv?.match);
+    expect((await call(c, 'player:submit', { phase: 'tournament', data: { ready: true } })).ok).toBe(true);
+    await until(() => hs.pub?.phase === 'results', 8000);
+    expect(hs.pub!.tournament!.abilityStats).toHaveLength(6);
+    await until(() => s.priv?.save?.canSave);
+
+    const saved = await call(c, 'player:saveFighter');
+    expect(saved.ok).toBe(true);
+    expect(saved.file).toMatchObject({ format: 'party-fighter', version: 1, name: 'Misha', picks: [0, 1, 2] });
+    expect(server.storage.listPresets()).toHaveLength(1);
+    expect(server.storage.abilityStats().length).toBeGreaterThan(0);
+
+    // Next game: it's in the list and loads with its abilities.
+    expect((await call(host, 'host:restart')).ok).toBe(true);
+    expect((await call(c, 'player:start')).ok).toBe(true);
+    await until(() => s.priv?.phase === 'create');
+    const list = await call(c, 'player:presets');
+    expect(list.presets).toHaveLength(1);
+    expect(list.presets[0]).toMatchObject({ name: 'Misha', taken: false });
+    expect(list.presets[0].abilities).toEqual(saved.file.abilities.map((a: { ability: { name: string } }) => a.ability.name));
+    expect((await call(c, 'player:submit', { phase: 'create', data: { kind: 'preset', id: saved.presetId } })).ok).toBe(true);
+    await until(() => s.priv?.phase === 'draft' && s.priv.draft?.status === 'ready', 8000);
+    expect(s.priv!.draft!.suggested).toEqual([0, 1, 2]);
+    expect(s.priv!.draft!.cards.map((x) => x.name)).toEqual(list.presets[0].abilities);
+    expect(me.playerId).toBeTruthy();
+    await call(host, 'host:close');
+  });
+
   it('opening the same player on a second device replaces the first', async () => {
     const host = await client();
     const { roomCode } = await call(host, 'host:create');

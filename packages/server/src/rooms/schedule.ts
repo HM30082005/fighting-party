@@ -15,6 +15,30 @@ export function surveyLoop(playerIds: string[], random: () => number): Map<strin
 }
 
 /**
+ * Stage 10 survey: authors (the people) write about targets (people playing a new fighter; bots
+ * and saved fighters are never asked about). Targets form a loop as before; authors who are not
+ * targets themselves (saved fighters) are spread over the targets. With one target and nobody
+ * else to write, nobody writes. Returns author -> target.
+ */
+export function surveyAssign(authors: string[], targets: string[], random: () => number): Map<string, string> {
+  if (targets.length >= 2) {
+    const result = surveyLoop(targets, random);
+    const extra = shuffleInPlace(authors.filter((a) => !result.has(a)), random);
+    // Spread extra authors over the targets, fewest writers first.
+    const count = new Map(targets.map((t) => [t, 1]));
+    for (const a of extra) {
+      const t = shuffleInPlace([...targets], random).sort((x, y) => count.get(x)! - count.get(y)!)[0]!;
+      result.set(a, t);
+      count.set(t, count.get(t)! + 1);
+    }
+    return result;
+  }
+  const result = new Map<string, string>();
+  if (targets.length === 1) for (const a of authors) if (a !== targets[0]) result.set(a, targets[0]!);
+  return result;
+}
+
+/**
  * Round-robin with the circle method, so everyone fights everyone exactly once and
  * fights are spread out (nobody fights twice in a row where it can be avoided).
  */

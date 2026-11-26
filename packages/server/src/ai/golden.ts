@@ -15,6 +15,7 @@ import {
   dressFighterTask,
   figureImage,
   inventAnswersTask,
+  inventCharacterTask,
   visionCheckTask,
   writeQuestionsTask,
   type CharacterSheet,
@@ -65,6 +66,7 @@ function taskFor(prompt: string, c: Case): { task: AITask<any>; expect?: Record<
     const img = c.file ? { mediaType: MIME[extname(String(c.file)).toLowerCase()]!, data: readFileSync(String(c.file)).toString('base64') } : imageFor(String(c.image));
     return { task: describePhotoTask(img, c.name.slice(0, 24), { cache: false }), expect: c.expect as Record<string, unknown> };
   }
+  if (prompt === 'invent-character') return { task: inventCharacterTask(String(c.bot), String(c.concept), { cache: false }), expect: c.expect as Record<string, unknown> };
   if (prompt === 'dress-fighter') return { task: dressFighterTask(c.sheet as CharacterSheet, { cache: false }), expect: c.expect as Record<string, unknown> };
   if (prompt === 'write-questions') {
     return { task: writeQuestionsTask({ name: String(c.target), about: String(c.about), spice: c.spice as SpiceLevel, categories: c.categories as SurveyCategory[] }) };

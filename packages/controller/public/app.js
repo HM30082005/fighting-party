@@ -351,7 +351,7 @@ function lobbyScreen() {
         : 'Waiting for the VIP or the host to start…';
       $('#youCard').style.borderTop = `6px solid ${self()?.color ?? '#888'}`;
       $('#count').textContent = `(${pub.players.length}/8)`;
-      $('#players').innerHTML = pub.players.map((p) => `<span class="chip ${p.connected ? '' : 'off'}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}${p.isVip ? ' <span class="badge gold">VIP</span>' : ''}</span>`).join('');
+      $('#players').innerHTML = pub.players.map((p) => `<span class="chip ${p.connected ? '' : 'off'}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}${p.isVip ? ' <span class="badge gold">VIP</span>' : ''}${p.bot ? ` <span class="badge">🤖 ${esc(p.bot)}</span>` : ''}</span>`).join('');
     },
   };
 }
@@ -434,10 +434,28 @@ function createScreen() {
       ${had ? '<button class="wide" id="keep">Keep my fighter from last game</button><div style="height:10px"></div>' : ''}
       <button class="secondary wide" id="random">🎲 Surprise me (random fighter)</button>
       <p class="muted small">Your photo goes only to the host's computer and its AI. It isn't saved.</p>
+    </div>
+    <div class="panel">
+      <h3>Saved fighters</h3>
+      <p class="muted small">Play a fighter saved after an earlier game: same look and the same 5 abilities, and nobody gets asked about you this round.</p>
+      <button class="secondary wide" id="loadSaved">📂 Load saved fighter</button>
+      <div id="savedList"></div>
+      <div style="height:10px"></div>
+      <button class="secondary wide" id="loadFile">📄 Load from a file</button>
+      <input type="file" id="presetFile" accept=".json,application/json,text/plain" hidden />
     </div>`);
   photoPicker();
   $('#random').onclick = () => submit('create', { kind: 'random' });
   if (had) $('#keep').onclick = () => submit('create', { kind: 'keep' });
+  $('#loadSaved').onclick = () => savedList($('#savedList'));
+  $('#loadFile').onclick = () => $('#presetFile').click();
+  $('#presetFile').onchange = async () => {
+    const f = $('#presetFile').files?.[0];
+    $('#presetFile').value = '';
+    if (!f) return;
+    if (f.size > 400_000) return showError({ ok: false, error: 'That file is too big to be a saved fighter.' });
+    submit('create', { kind: 'file', file: await f.text() });
+  };
   return {
     update() {
       const r = $('#rejected');
@@ -446,6 +464,28 @@ function createScreen() {
       if (bad) r.textContent = `${me.create.message} Try another photo.`;
     },
   };
+}
+
+/** The host's saved fighters, each with a Play button. */
+async function savedList(el) {
+  el.innerHTML = '<p class="muted small center">Loading…</p>';
+  const res = await emit('player:presets');
+  if (!showError(res)) return (el.innerHTML = '');
+  if (!res.presets.length) {
+    el.innerHTML = '<p class="muted small center">No saved fighters on this host yet. Save yours after a game!</p>';
+    return;
+  }
+  el.innerHTML = res.presets.map((p) => `
+    <div class="saved ${p.taken ? 'taken' : ''}">
+      <canvas width="72" height="99" class="pixel" data-look="${p.id}"></canvas>
+      <div class="body"><b>${esc(p.name)}</b><div class="muted small">${p.abilities.map(esc).join(' · ')}</div></div>
+      <button data-play="${p.id}" ${p.taken ? 'disabled' : ''}>${p.taken ? 'Taken' : 'Play'}</button>
+    </div>`).join('');
+  for (const p of res.presets) {
+    const c = el.querySelector(`[data-look="${p.id}"]`);
+    if (c) paintLook(c, p.look, { pose: 'idle', tick: 0 });
+  }
+  el.querySelectorAll('[data-play]').forEach((b) => (b.onclick = () => submit('create', { kind: 'preset', id: Number(b.dataset.play) })));
 }
 
 function createWorkingScreen() {
@@ -574,10 +614,11 @@ function draftWritingScreen() {
 }
 
 function draftScreen() {
-  const picks = new Set();
+  // A saved fighter starts with last game's 3 picks selected.
+  const picks = new Set(me.draft.suggested ?? []);
   portrait(`
     <h2>Pick 3 of 5</h2>
-    <p class="muted">You only get hints. The full ability is revealed the first time you use it.</p>
+    <p class="muted">${me.draft.suggested ? 'Your saved fighter: last game\'s 3 are picked. Lock in, or swap some.' : 'You only get hints. The full ability is revealed the first time you use it.'}</p>
     <div id="cards"></div>
     <div style="height:8px"></div>
     <button class="wide" id="lock" disabled>Lock in (0/3)</button>`);
@@ -738,12 +779,42 @@ function resultsScreen() {
       <p class="muted">${top?.playerId === me.playerId ? "That's you!" : 'Better luck next time.'}</p></div>
     ${standingsPanel()}
     ${kitPanel()}
-    <div class="panel">
-      <button class="wide" disabled>💾 Save fighter (coming soon)</button>
+    <div class="panel" id="savePanel">
+      <h3>Keep this fighter</h3>
+      <p class="muted small">Save your fighter with all 5 abilities to the host's computer and load it next game. Export a file to keep it yourself or take it to another host.</p>
+      <button class="wide" id="saveFighter">💾 Save fighter</button>
       <div style="height:10px"></div>
-      <button class="secondary wide" disabled>⬇️ Export file (coming soon)</button>
+      <button class="secondary wide" id="exportFighter">⬇️ Export file</button>
+      <p class="muted small center" id="saveMsg"></p>
     </div>
     <p class="muted center">The host can start a new game with the same players.</p>`);
+  let file = null;
+  const save = async () => {
+    const res = await emit('player:saveFighter');
+    if (!showError(res)) return null;
+    file = res.file;
+    $('#saveMsg').textContent = `Saved! Pick "Load saved fighter" in round 1 next game.`;
+    return file;
+  };
+  $('#saveFighter').onclick = save;
+  $('#exportFighter').onclick = async () => {
+    const f = file ?? (await save());
+    if (!f) return;
+    const blob = new Blob([JSON.stringify(f)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${f.name.replace(/[^\w-]+/g, '_') || 'fighter'}.fighter.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  };
+  return {
+    update() {
+      const sv = me.save;
+      $('#savePanel').hidden = !sv?.canSave;
+      $('#saveFighter').textContent = sv?.presetId ? '💾 Saved (save again)' : '💾 Save fighter';
+    },
+  };
 }
 
 render();

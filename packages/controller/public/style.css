@@ -191,3 +191,10 @@ body.fighting #app { max-width: none; padding: 0; }
 .px-icon { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
 .card .icon .px-icon { width: 60px; height: 60px; }
 .btn .glyph .px-icon { width: 40px; height: 40px; margin: 0 auto; }
+
+/* Stage 10: saved fighters */
+.saved { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid rgba(255,255,255,.08); }
+.saved canvas { width: 48px; height: 66px; image-rendering: pixelated; flex: none; }
+.saved .body { flex: 1; min-width: 0; }
+.saved button { width: auto; padding: 10px 16px; min-height: 0; }
+.saved.taken { opacity: .5; }

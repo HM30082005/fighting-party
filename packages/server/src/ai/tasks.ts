@@ -110,6 +110,15 @@ export const FAKE_SHEET: CharacterSheet = {
   vibe: 'Hugs first, asks questions never',
 };
 
+/** Stage 10: a lobby bot's invented character (no photo) → character sheet, dressed like a photo fighter. */
+export function inventCharacterTask(name: string, concept: string, opts: { cache?: boolean } = {}): AITask<CharacterSheet> {
+  return fromPrompt('invent-character', { name: name.slice(0, 24) || 'Bot', concept: concept.slice(0, 80) }, {
+    schema: characterSheetSchema.refine((v) => v.usable, { message: 'usable must be true', path: ['usable'] }),
+    fake: () => ({ ...FAKE_SHEET, subject: concept.slice(0, 80), vibe: 'Beep boop, prepare to lose' }),
+    cache: opts.cache ?? false,
+  });
+}
+
 /** Photo → character sheet (stage 6 turns it into a sprite). */
 export function describePhotoTask(photo: AIImage, playerName: string, opts: { cache?: boolean } = {}): AITask<CharacterSheet> {
   return fromPrompt('describe-photo', { playerName: playerName.slice(0, 24) || 'Player' }, {

@@ -5,7 +5,8 @@ big screen (stream it on Discord); everyone else plays from their phone by openi
 
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
 **stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)**, **stage 7 (roast survey)**,
-**stage 8 (ability engine)** and **stage 9 (AI abilities and blind draft)**.
+**stage 8 (ability engine)**, **stage 9 (AI abilities and blind draft)** and **stage 10 (tournament, saved fighters
+and bots)**.
 Round 1 turns each player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real
 fights (simulated on the server, drawn live on the big screen). Round 2 has everyone answer AI-written questions
 about a friend. Round 3 turns those stories into 5 abilities per fighter, with pixel icons; everyone picks 3 blind,
@@ -30,7 +31,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 124 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # 133 tests, incl. a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -47,6 +48,31 @@ so two normal tabs of the same browser count as the same player).
 official `cloudflared` binary once (or uses one already installed, e.g. `brew install cloudflared`).
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
+
+## Tournament, saved fighters and bots (stage 10)
+
+- **Tournament.** Everyone fights everyone once (round-robin, spread so nobody fights twice in a row where it can
+  be avoided). Standings: wins, then total HP left. Players who aren't fighting send emoji reactions to the big
+  screen. The results screen shows the podium, the final standings and the **abilities of the night** (the abilities
+  that won the most fights they were used in). Every game's ability results are added up in the database:
+  `GET /api/stats/abilities` lists all-time uses and win rates.
+- **Saved fighters.** On the results screen each phone can **Save fighter** (look, all 5 abilities with their icons
+  and effect art, and the 3 picked) to the host's library, and **Export file** to keep a `.fighter.json`. In round 1
+  of a later game, **Load saved fighter** (or **Load from a file**) brings it back: same look and abilities, last
+  game's 3 picks pre-selected in the draft. Nobody gets asked about a saved fighter in round 2, but its player still
+  writes about a friend. Saving again in the same game updates the entry.
+- **Bots: "I need more friends..."** The host adds bots in the lobby (Easy, Normal or Hard); they count toward the 8.
+  - Fighter: a random saved fighter from the library (never one named like a person in the room, renamed
+    "Robo-Name"), or, with an empty library, a character the AI invents from a random concept (`invent-character`
+    prompt, then `dress-fighter`). A person who loads a fighter a bot is playing takes it; the bot gets another.
+  - No survey: bots don't answer and nobody is asked about them. Their abilities come from their character alone
+    (or the saved fighter's). With one person and bots, round 2 is skipped.
+  - Draft: Easy picks at random, Normal the 3 strongest, Hard the best synergy pair plus the strongest other.
+  - Fighting (`src/bots/BotBrain.ts`): reaction time 600 / 300 / 150 ms, blocks about 10 / 30 / 60% of attacks it
+    sees; Easy wanders and uses abilities at random, Normal approaches, retreats and uses abilities in range, Hard
+    keeps its range, punishes missed attacks, plays its combo pairs and saves its ultimate. They only know their own
+    abilities. Bot vs bot fights start by themselves after a 4 s look at the matchup. In the tests Hard beats Easy
+    100%, Normal beats Easy ~97% and Hard beats Normal ~87%.
 
 ## AI abilities and blind draft (stage 9)
 

@@ -33,9 +33,16 @@ import {
   type TournamentView,
   type Ability,
   type AbilityArt,
+  type AbilityStat,
+  type BotLevel,
+  type PresetFile,
+  type PresetSummary,
   playerSubmitSchema,
 } from '@fp/shared';
-import { roundRobin, surveyLoop } from './schedule.ts';
+import { roundRobin, surveyAssign } from './schedule.ts';
+import { BotBrain } from '../bots/BotBrain.ts';
+import { botName, botPicks, type BotFighterFn } from '../bots/bots.ts';
+import { loadPreset, makePresetFile, readPresetText, summary, type LoadedPreset, type PresetLibrary } from '../presets/presets.ts';
 import { FightSim, TICK_MS, type SimHit } from '../fight/FightSim.ts';
 import { LagTracker } from '../fight/lag.ts';
 import { photoFromDataUrl, type FighterMakerFn } from '../fighters/FighterMaker.ts';
@@ -87,6 +94,8 @@ export interface Timings {
   /** The 3-2-1 countdown before inputs count. */
   fightIntroMs: number;
   betweenMatchesMs: number;
+  /** Bot vs bot: how long the matchup shows before the fight starts by itself. */
+  botMatchMs: number;
   /** A player who drops out of the lobby is removed after this long. */
   lobbyDisconnectGraceMs: number;
 }
@@ -102,6 +111,7 @@ export const DEFAULT_TIMINGS: Timings = {
   fightMs: 90_000,
   fightIntroMs: 3_000,
   betweenMatchesMs: 5_000,
+  botMatchMs: 4_000,
   lobbyDisconnectGraceMs: 120_000,
 };
 
@@ -118,6 +128,12 @@ export interface Player {
   look: FighterLook | null;
   /** What the AI saw in their photo ("a person in a red hoodie; Here for the snacks"), for the survey questions. */
   about: string;
+  /** A lobby bot (stage 10) and its difficulty, or null for a person. */
+  bot: BotLevel | null;
+  /** The saved fighter played this game (stage 10): its look and abilities come from the save. */
+  preset: LoadedPreset | null;
+  /** Library id of the fighter this player saved this game (saving again updates it). */
+  savedPresetId: number | null;
 }
 
 interface Match {
@@ -133,8 +149,10 @@ export interface GameSummary {
   roomCode: string;
   startedAt: number;
   endedAt: number;
-  players: { id: string; name: string }[];
+  players: { id: string; name: string; bot?: BotLevel | null }[];
   standings: Standing[];
+  /** How each drafted ability did (stage 10). */
+  abilities?: AbilityStat[];
 }
 
 export interface RoomOptions {
@@ -158,6 +176,10 @@ export interface RoomOptions {
   dealKit?: (playerId: string, random: () => number) => DraftEntry[];
   /** Makes abilities, icons and effect art with the AI (stage 9). Ignored when dealKit is given. */
   abilities?: AbilityAI;
+  /** The host's saved fighters (stage 10). Without it nothing can be saved or loaded. */
+  presets?: PresetLibrary;
+  /** Invents a bot's fighter when the library is empty (stage 10). Without it bots get random fighters. */
+  botFighter?: BotFighterFn;
   log?: (msg: string) => void;
 }
 
@@ -225,7 +247,7 @@ export class Room {
   private draftAbilities = new Map<string, Ability[]>();
   private draftPicks = new Map<string, number[]>();
   /** Stage 9: each fighter's 5 abilities once made (by the AI, or the library when it failed). */
-  private kits = new Map<string, { entries: DraftEntry[]; source: 'ai' | 'library' }>();
+  private kits = new Map<string, { entries: DraftEntry[]; source: 'ai' | 'library' | 'preset' }>();
   /** Kits the AI is making: fighter → job number. */
   private kitJobs = new Map<string, number>();
   /** True in round 3 while someone's abilities are still being made. */
@@ -248,6 +270,12 @@ export class Room {
   readonly lag = new LagTracker();
   /** Which of their 3 abilities each player has used at least once this game. */
   private abilityUsed = new Map<string, boolean[]>();
+  /** Stage 10: per drafted ability ("playerId:slot") how often it was used and how its fights went. */
+  private abilityTally = new Map<string, { uses: number; fights: number; wins: number }>();
+  /** Slots each fighter used in the current fight. */
+  private fightUsed = new Map<string, Set<number>>();
+  /** Lobby bots fighting in the current match. */
+  private brains: BotBrain[] = [];
 
   constructor(
     readonly code: string,
@@ -282,10 +310,27 @@ export class Room {
       disconnectedAt: null,
       look: null,
       about: '',
+      bot: null,
+      preset: null,
+      savedPresetId: null,
     };
     this.players.set(player.id, player);
     this.touch();
     return player;
+  }
+
+  /** "I need more friends...": a bot joins the lobby (counts toward the 8). */
+  addBot(level: BotLevel): Player {
+    const taken = new Set([...this.players.values()].map((p) => p.name.toLowerCase()));
+    const bot = this.addPlayer(botName(taken, this.opts.random));
+    bot.bot = level;
+    bot.connected = true;
+    this.touch();
+    return bot;
+  }
+
+  private humans(): Player[] {
+    return [...this.players.values()].filter((p) => !p.bot);
   }
 
   findBySession(token: string): Player | undefined {
@@ -328,7 +373,7 @@ export class Room {
 
   /** VIP = longest-standing connected player (falls back to longest-standing player). */
   vipId(): string | null {
-    const sorted = [...this.players.values()].sort((a, b) => a.joinedAt - b.joinedAt);
+    const sorted = this.humans().sort((a, b) => a.joinedAt - b.joinedAt);
     return (sorted.find((p) => p.connected) ?? sorted[0])?.id ?? null;
   }
 
@@ -347,7 +392,7 @@ export class Room {
   }
 
   hasAnyoneConnected(): boolean {
-    return this.hostSocketId !== null || [...this.players.values()].some((p) => p.connected);
+    return this.hostSocketId !== null || this.humans().some((p) => p.connected);
   }
 
   // -------------------------------------------------------------------------
@@ -460,6 +505,9 @@ export class Room {
   private submitCreate(player: Player, data: CreateSubmission): void {
     const id = player.id;
     const view = this.createViews.get(id);
+    if (data.kind === 'preset' || data.kind === 'file') return this.loadSaved(player, data);
+    // Anything else means a new fighter with abilities from the survey.
+    if (player.preset) this.dropPreset(player);
     if (data.kind === 'keep') {
       if (!player.look) throw new GameError("You don't have a fighter to keep yet.");
       this.createJobs.delete(id);
@@ -527,6 +575,118 @@ export class Room {
       });
   }
 
+  /** Round 1: play a saved fighter (from the library, or a file from an earlier game). */
+  private loadSaved(player: Player, data: Extract<CreateSubmission, { kind: 'preset' | 'file' }>): void {
+    const lib = this.opts.presets;
+    let loaded: LoadedPreset;
+    if (data.kind === 'preset') {
+      if (!lib) throw new GameError('This host has no saved fighters.');
+      const holder = [...this.players.values()].find((p) => p.id !== player.id && p.preset?.id === data.id);
+      // A bot hands it over and gets another fighter; a person keeps it.
+      if (holder && !holder.bot) throw new GameError('Someone else is playing that fighter already.');
+      const file = lib.get(data.id);
+      if (!file) throw new GameError('That saved fighter is gone.');
+      loaded = loadPreset(file, data.id);
+    } else {
+      let file: PresetFile;
+      try {
+        file = readPresetText(data.file);
+      } catch (e) {
+        throw new GameError(`Can't load that: ${(e as Error).message}.`);
+      }
+      // Into the host's library too, so it can be picked again (and by bots).
+      loaded = loadPreset(file, lib ? lib.put(file) : null);
+    }
+    this.createJobs.delete(player.id);
+    this.applyPreset(player, loaded);
+    this.setCreateView(player.id, { status: 'ready', message: `${loaded.file.name} is back!`, subject: '', vibe: '' });
+    this.createDone.add(player.id);
+    for (const bot of [...this.players.values()]) {
+      if (bot.bot && bot.preset && bot.preset.id === loaded.id) {
+        this.dropPreset(bot);
+        this.createDone.delete(bot.id);
+        const taken = new Set([...this.players.values()].filter((p) => p.id !== bot.id).map((p) => p.name.toLowerCase()));
+        bot.name = botName(taken, this.opts.random);
+        this.setupBot(bot);
+      }
+    }
+  }
+
+  private presetTaken(presetId: number, exceptId: string): boolean {
+    return [...this.players.values()].some((p) => p.id !== exceptId && p.preset?.id === presetId);
+  }
+
+  /** A saved fighter's look and its 5 abilities (with their art) for this game. */
+  private applyPreset(player: Player, loaded: LoadedPreset): void {
+    const id = player.id;
+    player.preset = loaded;
+    player.look = loaded.file.look;
+    player.about = loaded.file.about;
+    // Nobody writes about a saved fighter, so drop any questions already being written.
+    this.questionJobs.delete(id);
+    this.targetQuestions.delete(id);
+    this.kitJobs.delete(id);
+    this.kits.set(id, { entries: loaded.entries, source: 'preset' });
+    loaded.file.abilities.forEach((a, i) => this.setArt(this.artKey(id, i), { icon: a.icon, thing: a.thing, impact: a.impact }));
+  }
+
+  private dropPreset(player: Player): void {
+    player.preset = null;
+    if (this.kits.get(player.id)?.source === 'preset') this.kits.delete(player.id);
+  }
+
+  /** Who gets asked about in round 2: people playing a new fighter (not bots, not saved fighters). */
+  private isSurveyTarget(id: string): boolean {
+    const p = this.players.get(id);
+    return !!p && !p.bot && !p.preset;
+  }
+
+  /** Round 1 for a bot: a saved fighter from the library, else an invented one. */
+  private setupBot(bot: Player): void {
+    const id = bot.id;
+    const lib = this.opts.presets;
+    // Never someone's own saved fighter (same name as a person in the room), never one in use.
+    const people = new Set(this.humans().map((p) => p.name.toLowerCase()));
+    const free = (lib?.list() ?? []).filter((x) => !this.presetTaken(x.id, id) && !people.has(x.file.name.toLowerCase()));
+    if (free.length) {
+      const pick = free[Math.floor(this.opts.random() * free.length)]!;
+      this.applyPreset(bot, loadPreset(pick.file, pick.id));
+      // "Robo-Misha": the bot takes the saved fighter's name when it's free.
+      const name = `Robo-${pick.file.name}`.slice(0, 16);
+      if (![...this.players.values()].some((p) => p.id !== id && p.name.toLowerCase() === name.toLowerCase())) bot.name = name;
+      this.createDone.add(id);
+      this.kitArrived(id);
+      return;
+    }
+    const maker = this.opts.botFighter;
+    const fallback = () => randomLook(`${id}:${this.gameNo}:${this.opts.random()}`, bot.color);
+    if (!maker) {
+      bot.look = fallback();
+      bot.about = '';
+      this.createDone.add(id);
+      return;
+    }
+    const job = ++this.jobCounter;
+    const game = this.gameNo;
+    this.createJobs.set(id, job);
+    maker(bot.name, `${id}:${job}`, bot.color, this.opts.random)
+      .catch((e: Error) => {
+        this.opts.log?.(`Fighter for bot ${bot.name} failed: ${e.message}`);
+        return { look: fallback(), about: '' };
+      })
+      .then((res) => {
+        if (this.closed || this.gameNo !== game || this.createJobs.get(id) !== job || !this.players.has(id)) return;
+        this.createJobs.delete(id);
+        bot.look = res.look;
+        bot.about = res.about;
+        if (this.phase === 'create') this.createDone.add(id);
+        // Its abilities come from its character alone, so they can start right away.
+        if (this.opts.abilities && !this.opts.dealKit && !this.kits.has(id) && !this.kitJobs.has(id)) this.startKit(id);
+        this.touch();
+        if (this.phase === 'create') this.maybeFinishCreate();
+      });
+  }
+
   /** Everyone has a fighter: show them off for a moment, then on to round 2. */
   private maybeFinishCreate(): void {
     if (!this.everyoneDone()) return;
@@ -560,7 +720,9 @@ export class Room {
     if (this.phase !== 'create' && this.phase !== 'survey') return;
     if (this.phase === 'survey' && this.targetQuestions.has(targetId)) return;
     const player = this.players.get(targetId);
-    if (!player) return;
+    if (!player || !this.isSurveyTarget(targetId)) return;
+    // Alone with bots: nobody would write about them, so round 2 is skipped.
+    if (this.humans().length < 2) return;
     const categories = pickCategories(this.spice, this.opts.random);
     const ai = this.opts.survey;
     if (!ai) return this.useBank(targetId, categories);
@@ -773,10 +935,16 @@ export class Room {
   private maybeStartKits(): void {
     if (!this.opts.abilities || this.opts.dealKit) return;
     if (this.phase !== 'survey' && this.phase !== 'draft') return;
-    for (const [author, answers] of this.surveyAnswers) {
-      const target = this.surveyTargets.get(author);
-      if (!target || this.kits.has(target) || this.kitJobs.has(target)) continue;
-      if (answers.every((a) => a !== null && !a.pending)) this.startKit(target);
+    // A fighter's kit starts once every story about them is final (they can have several writers).
+    const writers = new Map<string, string[]>();
+    for (const [author, target] of this.surveyTargets) writers.set(target, [...(writers.get(target) ?? []), author]);
+    for (const [target, authors] of writers) {
+      if (this.kits.has(target) || this.kitJobs.has(target)) continue;
+      const final = authors.every((a) => {
+        const answers = this.surveyAnswers.get(a);
+        return !!answers && answers.every((x) => x !== null && !x.pending);
+      });
+      if (final) this.startKit(target);
     }
     // Nobody wrote about this fighter (e.g. round 2 skipped before questions arrived): stories are made up.
     if (this.phase === 'draft') {
@@ -819,10 +987,12 @@ export class Room {
   private kitArrived(id: string): void {
     const kit = this.kits.get(id);
     if (!kit) return;
-    this.drawIcons(id);
+    // A saved fighter brings its icons; only draw them if it was saved before they arrived.
+    if (kit.source !== 'preset' || kit.entries.some((_, i) => !this.art.get(this.artKey(id, i))?.icon)) this.drawIcons(id);
     if (this.phase === 'draft' && !this.draftCards.has(id)) {
       this.dealCards(id);
       this.checkDraftWriting();
+      this.checkDraftDone();
     }
     this.touch();
   }
@@ -842,6 +1012,17 @@ export class Room {
       id,
       kit.entries.map((k, i) => ({ ...k.card, icon: this.art.get(this.artKey(id, i))?.icon ?? null, story: k.ability.story ?? null })),
     );
+    // Bots pick as soon as they see their cards.
+    const bot = this.players.get(id)?.bot;
+    if (bot && this.phase === 'draft' && !this.draftPicks.has(id)) {
+      this.draftPicks.set(id, botPicks(bot, kit.entries, this.opts.random));
+      this.startEffects(id);
+    }
+  }
+
+  /** Round 3 ends as soon as everyone has picked (bots pick at once). */
+  private checkDraftDone(): void {
+    if (this.phase === 'draft' && !this.draftWriting && this.everyoneDone()) this.finishPhase();
   }
 
   /** Anyone still waiting on the AI gets a library kit (draft wait over, or round skipped). */
@@ -886,6 +1067,7 @@ export class Room {
         icons.forEach((icon, i) => this.setArt(this.artKey(id, i), { icon }));
         const cards = this.draftCards.get(id);
         if (cards) this.draftCards.set(id, cards.map((c, i) => ({ ...c, icon: icons[i] ?? c.icon ?? null })));
+        this.refreshSaved(id);
         this.touch();
       })
       .catch((e: Error) => this.opts.log?.(`Icons for ${this.players.get(id)?.name ?? id}: none (${e.message.slice(0, 300)})`));
@@ -900,10 +1082,13 @@ export class Room {
     this.effectsAsked.add(id);
     const game = this.gameNo;
     const chosen = picks.map((i) => abilities[i]!).filter(Boolean);
+    // A saved fighter brings its art along; only draw what it never had.
+    if (chosen.every((a) => a.art && (this.art.get(a.art)?.thing || this.art.get(a.art)?.impact))) return;
     ai.drawEffects(chosen)
       .then((sprites) => {
         if (this.gameNo !== game || this.closed) return;
         chosen.forEach((a, i) => a.art && sprites[i] && this.setArt(a.art, sprites[i]!));
+        this.refreshSaved(id);
         this.touch();
       })
       .catch((e: Error) => this.opts.log?.(`Effect art for ${this.players.get(id)?.name ?? id}: plain visuals (${e.message.slice(0, 300)})`));
@@ -924,7 +1109,7 @@ export class Room {
   }
 
   /** Where each fighter's abilities came from this game (for logs and tests). */
-  kitSource(id: string): 'ai' | 'library' | null {
+  kitSource(id: string): 'ai' | 'library' | 'preset' | null {
     return this.kits.get(id)?.source ?? null;
   }
 
@@ -945,28 +1130,49 @@ export class Room {
         this.createViews.clear();
         this.createJobs.clear();
         this.clearSurvey();
+        for (const p of this.players.values()) {
+          // A saved fighter is picked again every game (or "Keep my fighter" for just the look).
+          p.preset = null;
+          p.savedPresetId = null;
+        }
         this.setDeadline(t.createMs);
+        for (const p of this.players.values()) if (p.bot) this.setupBot(p);
+        if (this.everyoneDone()) this.maybeFinishCreate();
         break;
-      case 'survey':
-        this.surveyTargets = surveyLoop(ids, r);
+      case 'survey': {
+        // Only people with a new fighter get asked about; bots and saved fighters skip it.
+        const authors = ids.filter((id) => !this.players.get(id)!.bot);
+        const targets = authors.filter((id) => this.isSurveyTarget(id));
+        this.surveyTargets = surveyAssign(authors, targets, r);
         this.surveyAnswers.clear();
-        for (const id of ids) if (!this.targetQuestions.has(id) && !this.questionJobs.has(id)) this.prepareQuestions(id);
+        if (this.surveyTargets.size === 0) {
+          // Nobody to write about (e.g. one person and bots): straight to the abilities.
+          this.finishPhase();
+          return;
+        }
+        for (const id of new Set(this.surveyTargets.values())) if (!this.targetQuestions.has(id) && !this.questionJobs.has(id)) this.prepareQuestions(id);
         this.surveyWriting = true;
         this.assignQuestions();
         // Still waiting on the AI for someone: give it a little while, then use the backup bank.
         if (this.surveyWriting) this.setDeadline(t.surveyQuestionWaitMs);
         break;
+      }
       case 'draft':
         this.draftCards.clear();
         this.draftPicks.clear();
         this.draftAbilities.clear();
         if (this.opts.dealKit || !this.opts.abilities) {
           for (const id of ids) {
-            const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED);
-            this.kits.set(id, { entries: kit, source: 'library' });
+            // Saved fighters bring their own abilities.
+            if (!this.kits.has(id)) {
+              const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED);
+              this.kits.set(id, { entries: kit, source: 'library' });
+            }
             this.dealCards(id);
           }
+          this.draftWriting = false;
           this.setDeadline(t.draftMs);
+          this.checkDraftDone();
           break;
         }
         // Stage 9: kits the AI finished during round 2 are dealt now, the rest as they arrive.
@@ -974,6 +1180,7 @@ export class Room {
         this.maybeStartKits();
         this.draftWriting = ids.some((id) => !this.draftCards.has(id));
         this.setDeadline(this.draftWriting ? t.draftAiWaitMs : t.draftMs);
+        this.checkDraftDone();
         break;
       case 'tournament':
         this.matches = roundRobin(ids).map(([a, b]) => ({
@@ -985,7 +1192,8 @@ export class Room {
           hpLeft: null,
         }));
         this.currentMatch = 0;
-        this.setDeadline(t.matchReadyMs);
+        this.abilityTally.clear();
+        this.readyBots();
         break;
       case 'results':
         this.deadline = null;
@@ -994,8 +1202,9 @@ export class Room {
           roomCode: this.code,
           startedAt: this.gameStartedAt,
           endedAt: Date.now(),
-          players: [...this.players.values()].map((p) => ({ id: p.id, name: p.name })),
+          players: [...this.players.values()].map((p) => ({ id: p.id, name: p.name, bot: p.bot })),
           standings: this.standings(),
+          abilities: this.abilityStats(),
         });
         break;
       case 'lobby':
@@ -1076,6 +1285,11 @@ export class Room {
     this.fightT0 = Date.now();
     this.fightId = ++fightCounter;
     this.lastFrameTick = -1;
+    this.fightUsed = new Map([[m.a, new Set()], [m.b, new Set()]]);
+    this.brains = [m.a, m.b].flatMap((id) => {
+      const level = this.players.get(id)?.bot;
+      return level ? [new BotBrain(id, level, this.kitAbilities(id), this.opts.random)] : [];
+    });
     // The loop ends the fight itself (KO or time up, then a short slow-motion ending).
     this.clearTimer();
     this.deadline = this.fightT0 + t.fightIntroMs + t.fightMs;
@@ -1094,12 +1308,16 @@ export class Room {
     let changed = false;
     const wasDecided = f.decided;
     while (f.tick < target && !f.over) {
+      for (const brain of this.brains) brain.think(f);
       const { hits, casts } = f.step();
       for (const c of casts) {
         const id = c.side === 'a' ? f.a.id : f.b.id;
         const used = this.abilityUsed.get(id) ?? [false, false, false];
         used[c.slot] = true;
         this.abilityUsed.set(id, used);
+        this.fightUsed.get(id)?.add(c.slot);
+        const tally = this.tally(id, c.slot);
+        tally.uses++;
         changed = true;
       }
       for (const h of hits) {
@@ -1185,17 +1403,54 @@ export class Room {
     m.status = 'done';
     m.winnerId = aWins ? m.a : m.b;
     m.hpLeft = { a: hpA, b: hpB };
+    for (const [id, slots] of this.fightUsed) {
+      for (const slot of slots) {
+        const tally = this.tally(id, slot);
+        tally.fights++;
+        if (m.winnerId === id) tally.wins++;
+      }
+    }
+    this.fightUsed.clear();
+    this.brains = [];
     this.fight = null;
     this.setDeadline(this.opts.timings.betweenMatchesMs);
     this.touch();
+  }
+
+  private tally(id: string, slot: number) {
+    const key = `${id}:${slot}`;
+    let t = this.abilityTally.get(key);
+    if (!t) this.abilityTally.set(key, (t = { uses: 0, fights: 0, wins: 0 }));
+    return t;
+  }
+
+  /** How every drafted ability did this game, best first. */
+  abilityStats(): AbilityStat[] {
+    const out: AbilityStat[] = [];
+    for (const id of this.players.keys()) {
+      this.kitAbilities(id).forEach((a, slot) => {
+        const t = this.abilityTally.get(`${id}:${slot}`) ?? { uses: 0, fights: 0, wins: 0 };
+        out.push({ playerId: id, name: a.name, icon: (a.art && this.art.get(a.art)?.icon) || null, ...t });
+      });
+    }
+    return out.sort((x, y) => y.wins - x.wins || y.fights - x.fights || y.uses - x.uses);
   }
 
   private nextMatch(): void {
     const nextIdx = (this.currentMatch ?? -1) + 1;
     if (nextIdx >= this.matches.length) return this.enterPhase('results');
     this.currentMatch = nextIdx;
-    this.setDeadline(this.opts.timings.matchReadyMs);
+    this.readyBots();
     this.touch();
+  }
+
+  /** Bots are always ready. Bot vs bot starts by itself after a short look at the matchup. */
+  private readyBots(): void {
+    const m = this.current();
+    if (!m) return;
+    for (const id of [m.a, m.b]) if (this.players.get(id)?.bot) m.ready.add(id);
+    const both = m.ready.has(m.a) && m.ready.has(m.b);
+    this.setDeadline(both ? this.opts.timings.botMatchMs : this.opts.timings.matchReadyMs);
   }
 
   private onTimeout(): void {
@@ -1226,6 +1481,8 @@ export class Room {
       case 'create':
         return this.createDone.has(id);
       case 'survey': {
+        // Bots, and anyone with nobody to write about, sit this round out.
+        if (!this.surveyTargets.has(id)) return true;
         const answers = this.surveyAnswers.get(id);
         return !!answers && answers.every((a) => a !== null);
       }
@@ -1265,7 +1522,9 @@ export class Room {
     this.currentMatch = null;
     this.stopFightLoop();
     this.fight = null;
+    this.brains = [];
     this.abilityUsed.clear();
+    this.abilityTally.clear();
   }
 
   private clearKits(): void {
@@ -1331,6 +1590,8 @@ export class Room {
         isVip: p.id === vip,
         done: this.isDone(p.id),
         look: p.look,
+        bot: p.bot,
+        saved: !!p.preset,
       }));
     let tournament: TournamentView | null = null;
     if (this.phase === 'tournament' || this.phase === 'results') {
@@ -1350,6 +1611,7 @@ export class Room {
           // Held buttons travel in fight frames now (30/s); room states only go out on changes.
           held: null,
         })),
+        abilityStats: this.abilityStats(),
       };
     }
     return {
@@ -1387,6 +1649,7 @@ export class Room {
               status: this.draftCards.has(playerId) ? 'ready' : 'writing',
               cards: (this.draftCards.get(playerId) ?? []).map((c) => ({ ...c, description: '', story: null })),
               picks: this.draftPicks.get(playerId) ?? null,
+              suggested: p.preset?.file.picks ?? null,
             }
           : null,
       match: inMatch
@@ -1395,7 +1658,70 @@ export class Room {
       kit: this.phase === 'tournament' || this.phase === 'results' ? this.kit(playerId) : null,
       fight: inMatch && this.fight ? this.fightView(playerId) : null,
       nextMatch: this.phase === 'tournament' && !inMatch ? this.nextMatchFor(playerId) : null,
+      save: this.phase === 'results' && !p.bot ? { canSave: this.canSave(playerId), presetId: p.savedPresetId } : null,
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // Saved fighters (stage 10)
+  // -------------------------------------------------------------------------
+
+  private canSave(id: string): boolean {
+    const p = this.players.get(id);
+    return !!this.opts.presets && !!p && !p.bot && !!p.look && this.kits.has(id) && this.draftPicks.has(id);
+  }
+
+  /** The player's fighter as a saved-fighter file: look, 5 abilities with their art, last picks. */
+  presetFile(playerId: string): PresetFile {
+    const p = this.players.get(playerId);
+    const kit = this.kits.get(playerId);
+    const picks = this.draftPicks.get(playerId);
+    if (!p || !p.look || !kit || !picks) throw new GameError('There is no fighter to save yet.');
+    return makePresetFile({
+      name: p.name,
+      look: p.look,
+      about: p.about.slice(0, 300),
+      abilities: kit.entries.map((e, i) => {
+        const art = this.art.get(this.artKey(playerId, i));
+        const { art: _key, ...ability } = e.ability;
+        return { ability, icon: art?.icon ?? null, thing: art?.thing ?? null, impact: art?.impact ?? null };
+      }),
+      picks: [...picks],
+    });
+  }
+
+  /** Results: saves the fighter to the host's library (again = update). */
+  saveFighter(playerId: string): { presetId: number; file: PresetFile } {
+    this.assertOpen();
+    const lib = this.opts.presets;
+    if (!lib) throw new GameError('Saving is not available on this host.');
+    if (this.phase !== 'results') throw new GameError('Fighters can be saved once the tournament is over.');
+    const p = this.players.get(playerId);
+    if (!p || p.bot) throw new GameError('You are not in this room.');
+    const file = this.presetFile(playerId);
+    // Saving your own saved fighter again updates it; anything else is a new entry.
+    const id = p.savedPresetId ?? (p.preset && p.preset.file.name.toLowerCase() === p.name.toLowerCase() ? p.preset.id : null);
+    p.savedPresetId = lib.put(file, id);
+    this.touch();
+    return { presetId: p.savedPresetId, file };
+  }
+
+  /** Art that arrives after the player saved goes into their saved fighter too. */
+  private refreshSaved(id: string): void {
+    const p = this.players.get(id);
+    if (!p || p.savedPresetId == null || !this.opts.presets || this.phase !== 'results') return;
+    try {
+      this.opts.presets.put(this.presetFile(id), p.savedPresetId);
+    } catch (e) {
+      this.opts.log?.(`Could not update ${p.name}'s saved fighter: ${(e as Error).message}`);
+    }
+  }
+
+  /** The library for a phone's "Load saved fighter" list. */
+  presetList(playerId: string): PresetSummary[] {
+    // A bot playing one hands it over, so only people count as taken.
+    const held = new Set(this.humans().filter((p) => p.id !== playerId && p.preset).map((p) => p.preset!.id));
+    return (this.opts.presets?.list() ?? []).map(({ id, file }) => summary(id, file, held.has(id)));
   }
 
   private surveyView(playerId: string, target: string): NonNullable<PrivateState['survey']> {

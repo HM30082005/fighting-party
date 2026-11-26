@@ -1,0 +1,8 @@
+{
+  "note": "Bot concepts (stage 10). Each must give a valid character sheet that describe-photo's schema accepts, with usable true.",
+  "cases": [
+    { "name": "pirate", "bot": "Clank", "concept": "a retired pirate", "expect": { "usable": true } },
+    { "name": "gym grandma", "bot": "RoboRita", "concept": "a gym-obsessed grandma", "expect": { "usable": true } },
+    { "name": "ghost DJ", "bot": "Glitch", "concept": "a ghost DJ", "expect": { "usable": true } }
+  ]
+}

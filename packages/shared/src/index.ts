@@ -4,10 +4,12 @@
  */
 import { z } from 'zod';
 import type { FighterLook } from './look.ts';
+import type { PresetFile } from './presets.ts';
 import type { Activation, CastCallout, ArenaFx, EntityFrame, FighterExtras, PhoneFx, StatusName } from './abilities.ts';
 
 export * from './look.ts';
 export * from './abilities.ts';
+export * from './presets.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -108,6 +110,11 @@ export const FIGHTER_POSES = [
 ] as const;
 export type FighterPose = (typeof FIGHTER_POSES)[number];
 
+/** Lobby bots ("I need more friends..."): how well they fight and draft. */
+export const BOT_LEVELS = ['easy', 'normal', 'hard'] as const;
+export type BotLevel = (typeof BOT_LEVELS)[number];
+export const BOT_LEVEL_LABELS: Record<BotLevel, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
+
 /** Emoji players can send to the big screen between fights. */
 export const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'] as const;
 export type Reaction = (typeof REACTIONS)[number];
@@ -148,6 +155,13 @@ export type ViewerWatchInput = z.input<typeof viewerWatchSchema>;
 
 export const hostKickSchema = z.object({ playerId: z.string().min(1).max(64) });
 
+/** "I need more friends...": add a bot to the lobby. */
+export const hostAddBotSchema = z.object({ level: z.enum(BOT_LEVELS) });
+export type HostAddBotInput = z.input<typeof hostAddBotSchema>;
+
+/** Biggest saved-fighter file a phone may load (a fighter with its 5 abilities and art is ~30-60 KB). */
+export const PRESET_FILE_MAX_CHARS = 400_000;
+
 /** Biggest photo a phone may send in round 1 (the phone shrinks it to about 150 KB first). */
 export const PHOTO_MAX_CHARS = 2_000_000;
 
@@ -167,6 +181,10 @@ export const createSubmissionSchema = z.discriminatedUnion('kind', [
   /** Same fighter as last game. */
   z.object({ kind: z.literal('keep') }),
   z.object({ kind: z.literal('stub'), label: z.string().trim().max(40).optional() }),
+  /** A fighter from the host's saved library (stage 10): skips the photo and their own survey. */
+  z.object({ kind: z.literal('preset'), id: z.number().int().positive() }),
+  /** A saved fighter file exported from an earlier game (stage 10). */
+  z.object({ kind: z.literal('file'), file: z.string().max(PRESET_FILE_MAX_CHARS, 'That file is too big.') }),
 ]);
 export type CreateSubmission = z.infer<typeof createSubmissionSchema>;
 
@@ -227,6 +245,10 @@ export interface PublicPlayer {
   done: boolean;
   /** Their fighter (stage 6), null until made. Every screen draws the fighter from this. */
   look: FighterLook | null;
+  /** A lobby bot (stage 10) and how good it is, or null for a person. */
+  bot: BotLevel | null;
+  /** Playing a saved fighter this game (its abilities come from the save, nobody is asked about them). */
+  saved: boolean;
 }
 
 export type MatchStatus = 'waiting' | 'fighting' | 'done';
@@ -259,6 +281,31 @@ export interface TournamentView {
   matches: MatchView[];
   currentIndex: number | null;
   standings: Standing[];
+  /** How each drafted ability did this game (filled in on the results screen). */
+  abilityStats: AbilityStat[];
+}
+
+/** One drafted ability's game: how often it was used and how its owner's fights went. */
+export interface AbilityStat {
+  playerId: string;
+  name: string;
+  icon: string[] | null;
+  uses: number;
+  /** Fights in which it was used at least once, and how many of those its owner won. */
+  fights: number;
+  wins: number;
+}
+
+/** A fighter in the host's saved library, as the phone's "Load saved fighter" list shows it. */
+export interface PresetSummary {
+  id: number;
+  name: string;
+  look: FighterLook;
+  /** The 5 ability names (the phone shows them once loaded; they were the saver's own). */
+  abilities: string[];
+  savedAt: number;
+  /** In use by someone in this room already. */
+  taken: boolean;
 }
 
 export interface RoomState {
@@ -448,7 +495,13 @@ export interface PrivateState {
     invented: boolean[];
   } | null;
   /** status 'writing' = the AI is still making your 5 abilities (cards is empty until then). */
-  draft: { status: 'writing' | 'ready'; cards: StubCard[]; picks: number[] | null } | null;
+  draft: {
+    status: 'writing' | 'ready';
+    cards: StubCard[];
+    picks: number[] | null;
+    /** Saved fighters: the 3 picked last time, pre-selected. */
+    suggested: number[] | null;
+  } | null;
   /** Set when this player fights in the current match. */
   match: { index: number; opponentId: string; ready: boolean } | null;
   /** Your 3 drafted abilities, from the end of the draft onwards. */
@@ -457,6 +510,8 @@ export interface PrivateState {
   fight: FightView | null;
   /** Your next match if you're not fighting now. */
   nextMatch: { index: number; opponentId: string; fightsUntil: number } | null;
+  /** Results screen: whether this fighter can be saved, and its library id once saved. */
+  save: { canSave: boolean; presetId: number | null } | null;
 }
 
 /** Sent to the fighter who just got hit, so the phone can vibrate. */
@@ -505,6 +560,7 @@ export interface ClientToServerEvents {
   'host:restart': (ack: Ack) => void;
   'host:close': (ack: Ack) => void;
   'host:settings': (input: HostSettingsInput, ack: Ack) => void;
+  'host:addBot': (input: HostAddBotInput, ack: Ack<{ playerId: string }>) => void;
 
   'viewer:watch': (input: ViewerWatchInput, ack: Ack) => void;
 
@@ -518,6 +574,10 @@ export interface ClientToServerEvents {
   /** Release everything (app went to the background, finger lost). */
   'player:releaseAll': () => void;
   'player:react': (input: { emoji: string }, ack: Ack) => void;
+  /** The host's saved fighters, for "Load saved fighter" in round 1. */
+  'player:presets': (ack: Ack<{ presets: PresetSummary[] }>) => void;
+  /** Results: save my fighter to the host's library; the answer carries the file for "Export file". */
+  'player:saveFighter': (ack: Ack<{ presetId: number; file: PresetFile }>) => void;
 
   'time:ping': (clientNow: number, ack: (serverNow: number) => void) => void;
 }

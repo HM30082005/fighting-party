@@ -1,11 +1,12 @@
 /**
  * SQLite on the host laptop. Uses Node's built-in node:sqlite, so there is no
- * native module to compile on Windows/macOS. Stage 10 fills in fighter presets;
- * stage 1 only records finished games.
+ * native module to compile on Windows/macOS. Records finished games, the saved fighter
+ * library (stage 10) and how every drafted ability did.
  */
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import type { AbilityStat, PresetFile } from '@fp/shared';
 import type { GameSummary } from './rooms/Room.ts';
 
 export interface PresetRow {
@@ -37,6 +38,13 @@ export class Storage {
         data TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS ability_stats (
+        name TEXT PRIMARY KEY,
+        games INTEGER NOT NULL DEFAULT 0,
+        uses INTEGER NOT NULL DEFAULT 0,
+        fights INTEGER NOT NULL DEFAULT 0,
+        wins INTEGER NOT NULL DEFAULT 0
+      );
     `);
   }
 
@@ -64,6 +72,42 @@ export class Storage {
       .prepare('INSERT INTO presets (name, data, created_at) VALUES (?, ?, ?)')
       .run(name, JSON.stringify(data), Date.now());
     return Number(res.lastInsertRowid);
+  }
+
+  /** Saves a fighter: a new library entry, or an update of `id` when it still exists. */
+  putPreset(file: PresetFile, id?: number | null): number {
+    if (id != null) {
+      const res = this.db.prepare('UPDATE presets SET name = ?, data = ? WHERE id = ?').run(file.name, JSON.stringify(file), id);
+      if (Number(res.changes) > 0) return id;
+    }
+    return this.savePreset(file.name, file);
+  }
+
+  getPreset(id: number): PresetRow | null {
+    const r = this.db.prepare('SELECT * FROM presets WHERE id = ?').get(id) as Record<string, string | number> | undefined;
+    return r ? { id: Number(r.id), name: String(r.name), data: JSON.parse(String(r.data)), createdAt: Number(r.created_at) } : null;
+  }
+
+  deletePreset(id: number): boolean {
+    return Number(this.db.prepare('DELETE FROM presets WHERE id = ?').run(id).changes) > 0;
+  }
+
+  /** Adds one game's ability results to the all-time table. */
+  recordAbilityStats(stats: AbilityStat[]): void {
+    const up = this.db.prepare(`INSERT INTO ability_stats (name, games, uses, fights, wins) VALUES (?, 1, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET games = games + 1, uses = uses + excluded.uses, fights = fights + excluded.fights, wins = wins + excluded.wins`);
+    for (const s of stats) up.run(s.name, s.uses, s.fights, s.wins);
+  }
+
+  /** All-time ability results, most used first. */
+  abilityStats(limit = 50): { name: string; games: number; uses: number; fights: number; wins: number }[] {
+    return (this.db.prepare('SELECT * FROM ability_stats ORDER BY fights DESC, uses DESC LIMIT ?').all(limit) as Record<string, string | number>[]).map((r) => ({
+      name: String(r.name),
+      games: Number(r.games),
+      uses: Number(r.uses),
+      fights: Number(r.fights),
+      wins: Number(r.wins),
+    }));
   }
 
   listPresets(): PresetRow[] {

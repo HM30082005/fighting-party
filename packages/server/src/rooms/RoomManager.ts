@@ -39,6 +39,8 @@ export class RoomManager {
       survey: this.opts.survey,
       dealKit: this.opts.dealKit,
       abilities: this.opts.abilities,
+      presets: this.opts.presets,
+      botFighter: this.opts.botFighter,
       log: this.opts.log,
     });
     this.rooms.set(code, room);

@@ -11,6 +11,7 @@ import {
   reactionSchema,
   type ServerToClientEvents,
   hostKickSchema,
+  hostAddBotSchema,
   hostResumeSchema,
   playerJoinSchema,
   playerResumeSchema,
@@ -27,6 +28,8 @@ import { createSurveyAI } from './survey/SurveyWriter.ts';
 import { DEFAULT_TIMINGS, GameError, type Room, type RoomOptions, type Timings } from './rooms/Room.ts';
 import { RoomManager } from './rooms/RoomManager.ts';
 import { Storage } from './storage.ts';
+import { storageLibrary } from './presets/presets.ts';
+import { createBotFighterMaker } from './bots/bots.ts';
 
 export interface GameServerOptions {
   port?: number;
@@ -43,6 +46,8 @@ export interface GameServerOptions {
   ai?: AIService;
   /** Deals draft cards (tests use fixed kits). Default: balanced kits from the ability library. */
   dealKit?: RoomOptions['dealKit'];
+  /** Invents bots' fighters (tests pass a quick one). Default: the AI (invent-character + dress-fighter). */
+  botFighter?: RoomOptions['botFighter'];
 }
 
 interface SocketData {
@@ -117,6 +122,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
     survey: createSurveyAI(ai, (m) => console.log(`[party] ${m}`)),
     dealKit: options.dealKit,
     abilities: createAbilityAI(ai, (m) => console.log(`[party] ${m}`)),
+    presets: storageLibrary(storage, (m) => console.log(`[party] ${m}`)),
+    botFighter: options.botFighter ?? createBotFighterMaker(ai, (m) => console.log(`[party] ${m}`)),
     log: (m) => console.log(`[party] ${m}`),
     onHit: (room, { victimId, hit }) => {
       const sid = room.players.get(victimId)?.socketId;
@@ -130,6 +137,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     onGameEnd: (summary) => {
       try {
         storage.recordGame(summary);
+        if (summary.abilities?.length) storage.recordAbilityStats(summary.abilities);
       } catch (e) {
         app.log.error(e, 'Failed to record game');
       }
@@ -166,6 +174,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
     if (!room) return reply.code(404).send({ ok: false, error: 'No such room' });
     return reply.header('cache-control', 'no-store').send({ ok: true, art: room.artFor() });
   });
+  /** All-time ability results (stage 10): how often each ability was used and won. */
+  app.get('/api/stats/abilities', () => ({ ok: true, abilities: storage.abilityStats(100) }));
   app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
   app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
     const room = manager.get(req.params.code);
@@ -292,6 +302,15 @@ export async function createGameServer(options: GameServerOptions = {}) {
     socket.on('host:restart', handle(() => void requireHost(socket).restart()));
     socket.on('host:settings', handle((input: unknown) => void requireHost(socket).setSettings(input as HostSettingsInput)));
     socket.on(
+      'host:addBot',
+      handle((input: unknown) => {
+        const room = requireHost(socket);
+        const { level } = parse(hostAddBotSchema, input);
+        if (room.phase !== 'lobby') throw new GameError('Bots can only join in the lobby.');
+        return { playerId: room.addBot(level).id };
+      }),
+    );
+    socket.on(
       'host:kick',
       handle((input: unknown) => {
         const room = requireHost(socket);
@@ -356,6 +375,24 @@ export async function createGameServer(options: GameServerOptions = {}) {
         const room = requireRoom(socket);
         if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
         room.submit(socket.data.playerId, input as never);
+      }),
+    );
+
+    socket.on(
+      'player:presets',
+      handle(() => {
+        const room = requireRoom(socket);
+        if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
+        return { presets: room.presetList(socket.data.playerId) };
+      }),
+    );
+
+    socket.on(
+      'player:saveFighter',
+      handle(() => {
+        const room = requireRoom(socket);
+        if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
+        return room.saveFighter(socket.data.playerId);
       }),
     );
 
