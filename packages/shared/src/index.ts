@@ -276,6 +276,12 @@ export interface RoomState {
   spice: SpiceLevel;
   /** Round 2 only: 'writing' while the AI still writes questions for someone, then 'answering'. */
   surveyStatus: 'writing' | 'answering' | null;
+  /** Round 3 only: 'writing' while the AI still makes someone's abilities, then 'picking'. */
+  draftStatus: 'writing' | 'picking' | null;
+  /** Players whose ability cards are ready (round 3). */
+  kitsReady: string[];
+  /** Bumped whenever ability art changes: screens then fetch /api/rooms/CODE/art. */
+  artVersion: number;
 }
 
 export interface StubCard {
@@ -289,6 +295,10 @@ export interface StubCard {
   description: string;
   /** How it's used: tap, charge (hold), toggle, channel (hold), passive (no button) or ultimate (once). */
   activation?: Activation;
+  /** Stage 9: 24x24 AI-drawn icon (palette grid rows), null until drawn or when the AI is off. */
+  icon?: string[] | null;
+  /** The survey story it was made from (owner only, revealed with the description). */
+  story?: string | null;
 }
 
 /** One of your 3 drafted abilities, as your phone sees it. */
@@ -301,6 +311,10 @@ export interface KitAbility {
   description: string | null;
   used: boolean;
   activation: Activation;
+  /** 24x24 icon (palette grid rows), or null. */
+  icon: string[] | null;
+  /** The survey story behind it, revealed with the description. */
+  story: string | null;
 }
 
 /** Your side of the fight you're in right now. */
@@ -354,6 +368,8 @@ export interface ProjectileFrame {
   kind: 'shot' | 'drop';
   /** Spins / homes / boomerangs: for the look only. */
   path: string;
+  /** Key of the ability's AI art (stage 9), if it has any. */
+  art?: string;
 }
 
 /** Something to flash on screen: a hit spark, a block, a trip. */
@@ -431,7 +447,8 @@ export interface PrivateState {
     /** true where the AI (or the backup list) made the answer up. */
     invented: boolean[];
   } | null;
-  draft: { cards: StubCard[]; picks: number[] | null } | null;
+  /** status 'writing' = the AI is still making your 5 abilities (cards is empty until then). */
+  draft: { status: 'writing' | 'ready'; cards: StubCard[]; picks: number[] | null } | null;
   /** Set when this player fights in the current match. */
   match: { index: number; opponentId: string; ready: boolean } | null;
   /** Your 3 drafted abilities, from the end of the draft onwards. */

@@ -2,6 +2,7 @@
 import { glyphFor, mountGamepad } from './gamepad.js';
 import * as haptics from './haptics.js';
 import { paintLook } from '/theme/fighter.js';
+import { gridDataUrl } from '/theme/pixel-art.js';
 
 const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'];
 const ROUND_LABEL = { lobby: 'Lobby', create: 'Round 1 · Create', survey: 'Round 2 · Roast survey', draft: 'Round 3 · Blind draft', tournament: 'Round 4 · Tournament', results: 'Results' };
@@ -163,7 +164,8 @@ function screenKey() {
       return idx === -1 ? 'survey-done' : `survey-${idx}`;
     }
     case 'draft':
-      return me.draft?.picks ? 'draft-locked' : 'draft';
+      if (!me.draft || me.draft.status === 'writing') return 'draft-writing';
+      return me.draft.picks ? 'draft-locked' : 'draft';
     case 'create':
       if (me.create?.status === 'working') return 'create-working';
       return me.create?.submitted ? 'create-done' : 'create';
@@ -188,6 +190,7 @@ const SCREENS = {
   'survey-writing': () => portrait(`<div class="panel center"><div class="big-emoji">🤔</div><h2>Thinking up questions…</h2><p class="muted">The AI is writing questions about ${me.survey ? `<b style="color:${esc(colorOf(me.survey.targetId))}">${esc(me.survey.targetName)}</b>` : 'your friend'}. Start remembering their worst stories.</p></div>`),
   'survey-done': surveyDoneScreen,
   draft: draftScreen,
+  'draft-writing': draftWritingScreen,
   'draft-locked': draftLockedScreen,
   between: betweenScreen,
   results: resultsScreen,
@@ -554,6 +557,22 @@ function surveyScreen() {
 
 const ACTIVATION_LABEL = { charge: '✊ hold to charge', toggle: '🔁 on/off', channel: '✊ hold', passive: '⚙️ passive', ultimate: '⭐ once per fight' };
 
+/** The card's AI-drawn icon, or the emoji for its type until it arrives. */
+const cardIcon = (c) => (c.icon ? `<img class="px-icon" alt="" src="${gridDataUrl(c.icon, 3)}">` : glyphFor(c.type));
+
+function draftWritingScreen() {
+  portrait(`<div class="panel center"><div class="big-emoji">🧪</div><h2>Brewing your abilities…</h2>
+    <p class="muted">The AI is turning what your friends said about you into 5 secret abilities. You'll pick 3 of them blind.</p>
+    <p class="muted small" id="draftWho"></p></div>`);
+  return {
+    update() {
+      const ready = pub?.kitsReady?.length ?? 0;
+      const el = $('#draftWho');
+      if (el) el.textContent = ready ? `${ready} of ${pub.players.length} fighters ready` : '';
+    },
+  };
+}
+
 function draftScreen() {
   const picks = new Set();
   portrait(`
@@ -565,7 +584,7 @@ function draftScreen() {
   const paint = () => {
     $('#cards').innerHTML = me.draft.cards.map((c) => `
       <div class="card ${picks.has(c.id) ? 'picked' : ''}" data-card="${c.id}" role="button">
-        <div class="icon">${glyphFor(c.type)}</div>
+        <div class="icon">${cardIcon(c)}</div>
         <div class="body"><div class="name">${esc(c.name)}</div>
           <div class="row small"><span class="badge">${esc(c.type)}</span><span class="badge">⏱ ${c.cooldown}s</span>${c.activation && c.activation !== 'tap' ? `<span class="badge">${esc(ACTIVATION_LABEL[c.activation] ?? c.activation)}</span>` : ''}</div>
           <div class="muted small">${esc(c.hint)}</div></div>
@@ -582,13 +601,21 @@ function draftScreen() {
   };
   paint();
   $('#lock').onclick = () => submit('draft', { picks: [...picks] });
+  // Icons arrive a little after the cards: repaint when they do.
+  let iconKey = me.draft.cards.map((c) => (c.icon ? 1 : 0)).join('');
+  return {
+    update() {
+      const k = me.draft?.cards.map((c) => (c.icon ? 1 : 0)).join('') ?? '';
+      if (k !== iconKey && me.draft?.cards.length) { iconKey = k; paint(); }
+    },
+  };
 }
 
 function draftLockedScreen() {
   const d = me.draft;
   portrait(`
     <h2>Locked in!</h2>
-    ${d.picks.map((i) => `<div class="card picked"><div class="icon">${glyphFor(d.cards[i].type)}</div><div class="body"><div class="name">${esc(d.cards[i].name)}</div><div class="muted small">${esc(d.cards[i].hint)}</div></div></div>`).join('')}
+    ${d.picks.map((i) => `<div class="card picked"><div class="icon">${cardIcon(d.cards[i])}</div><div class="body"><div class="name">${esc(d.cards[i].name)}</div><div class="muted small">${esc(d.cards[i].hint)}</div></div></div>`).join('')}
     <p class="muted center">Waiting for everyone else…</p>`);
 }
 

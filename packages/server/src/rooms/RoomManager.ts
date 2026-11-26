@@ -38,6 +38,7 @@ export class RoomManager {
       makeFighter: this.opts.makeFighter,
       survey: this.opts.survey,
       dealKit: this.opts.dealKit,
+      abilities: this.opts.abilities,
       log: this.opts.log,
     });
     this.rooms.set(code, room);

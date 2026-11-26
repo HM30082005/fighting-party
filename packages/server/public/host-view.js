@@ -5,6 +5,7 @@ import { startArena } from '/theme/arena.js';
 import { paintFigure } from '/theme/sprites.js';
 import { paintLook } from '/theme/fighter.js';
 import { createFightView } from '/fight-view.js';
+import { loadAbilityArt } from '/fight-effects.js';
 
 const STAGE_W = 1600;
 const STAGE_H = 900;
@@ -228,6 +229,9 @@ export function createHostView(root, handlers = {}) {
         ? 'The AI is writing fresh questions about each of you. Get your phones ready…'
         : 'Answer questions about a friend on your phone. Real stories become their special moves. Nobody sees who wrote what.';
     }
+    if (s.phase === 'draft' && s.draftStatus === 'writing') {
+      text = `The AI is turning your stories into secret abilities… ${s.kitsReady?.length ?? 0} of ${s.players.length} fighters ready. Pick 3 of 5 blind on your phone as soon as yours arrive.`;
+    }
     return `
       ${corner()}
       ${timerHtml()}
@@ -361,7 +365,7 @@ export function createHostView(root, handlers = {}) {
     const live = liveMatch();
     if (live) return `fight:${live.fightId}:${live.index}:${live.a}:${live.b}:${s.players.map((p) => p.id + p.name + p.color).join()}`;
     if (s.phase === 'tournament') return `tour:${JSON.stringify(s.tournament)}:${s.players.map((p) => p.id + p.connected).join()}`;
-    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}:${s.spice}:${s.surveyStatus}`;
+    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}:${s.spice}:${s.surveyStatus}:${s.draftStatus}:${s.kitsReady?.length ?? 0}`;
   }
 
   function wire() {
@@ -390,6 +394,7 @@ export function createHostView(root, handlers = {}) {
   function render(next) {
     state = next;
     if (state?.serverNow) noteServerTime(state.serverNow);
+    if (state?.code) loadAbilityArt(state.code, state.artVersion ?? 0);
     arena.setFlags(state?.players.map((p) => p.color));
     const key = keyFor(state);
     stage.dataset.phase = liveMatch() ? 'fight' : state?.phase ?? 'start';

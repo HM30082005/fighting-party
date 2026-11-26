@@ -186,3 +186,8 @@ body.fighting #app { max-width: none; padding: 0; }
 /* Round 2: answers recap; what the AI made up stands out */
 .answer { padding: 8px 10px; margin-top: 8px; background: var(--panel2); box-shadow: 0 0 0 2px var(--night); text-align: left; }
 .answer.made { box-shadow: 0 0 0 2px var(--night), inset 4px 0 0 #ffd25a; }
+
+/* Stage 9: AI-drawn pixel icons */
+.px-icon { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+.card .icon .px-icon { width: 60px; height: 60px; }
+.btn .glyph .px-icon { width: 40px; height: 40px; margin: 0 auto; }

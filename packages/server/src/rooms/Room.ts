@@ -32,6 +32,7 @@ import {
   type StubCard,
   type TournamentView,
   type Ability,
+  type AbilityArt,
   playerSubmitSchema,
 } from '@fp/shared';
 import { roundRobin, surveyLoop } from './schedule.ts';
@@ -40,6 +41,7 @@ import { LagTracker } from '../fight/lag.ts';
 import { photoFromDataUrl, type FighterMakerFn } from '../fighters/FighterMaker.ts';
 import { randomLook } from '../fighters/looks.ts';
 import { libraryKit, type DraftEntry } from '../abilities/library.ts';
+import type { AbilityAI } from '../abilities/AbilityMaker.ts';
 import { bankQuestions, madeUpAnswer, pickCategories, type SurveyQuestion } from '../survey/questionBank.ts';
 import type { SurveyAI } from '../survey/SurveyWriter.ts';
 
@@ -76,6 +78,8 @@ export interface Timings {
   /** Round 2: longest wait for the AI's questions before the backup bank is used. */
   surveyQuestionWaitMs: number;
   draftMs: number;
+  /** Round 3: longest wait for the AI's abilities before the hand-made library deals the rest. */
+  draftAiWaitMs: number;
   /** How long fighters get to press Ready before a match starts anyway. */
   matchReadyMs: number;
   /** Fight time limit (after the countdown); when it runs out, more health left wins. */
@@ -93,6 +97,7 @@ export const DEFAULT_TIMINGS: Timings = {
   surveyPerQuestionMs: 60_000,
   surveyQuestionWaitMs: 20_000,
   draftMs: 90_000,
+  draftAiWaitMs: 150_000,
   matchReadyMs: 30_000,
   fightMs: 90_000,
   fightIntroMs: 3_000,
@@ -151,6 +156,8 @@ export interface RoomOptions {
    * from the hand-made library (stage 8); stage 9 plugs the AI in here.
    */
   dealKit?: (playerId: string, random: () => number) => DraftEntry[];
+  /** Makes abilities, icons and effect art with the AI (stage 9). Ignored when dealKit is given. */
+  abilities?: AbilityAI;
   log?: (msg: string) => void;
 }
 
@@ -217,6 +224,18 @@ export class Room {
   /** The real abilities behind each player's draft cards (stage 8: from the library; stage 9: the AI). */
   private draftAbilities = new Map<string, Ability[]>();
   private draftPicks = new Map<string, number[]>();
+  /** Stage 9: each fighter's 5 abilities once made (by the AI, or the library when it failed). */
+  private kits = new Map<string, { entries: DraftEntry[]; source: 'ai' | 'library' }>();
+  /** Kits the AI is making: fighter → job number. */
+  private kitJobs = new Map<string, number>();
+  /** True in round 3 while someone's abilities are still being made. */
+  private draftWriting = false;
+  /** Ability art (icons, effect sprites) by art key. */
+  private art = new Map<string, AbilityArt>();
+  /** Bumped when art changes, so screens know to fetch it again. */
+  private artVersion = 0;
+  /** Fighters whose effect art has been asked for. */
+  private effectsAsked = new Set<string>();
   private matches: Match[] = [];
   private currentMatch: number | null = null;
   private fight: FightSim | null = null;
@@ -405,13 +424,16 @@ export class Room {
         answers[i] = input.data.madeUp || !text ? this.madeUp(playerId, i) : { text, invented: false, pending: false };
         // "Make something up" asks the AI straight away, so the author sees what it wrote on their phone.
         if (input.data.madeUp || answers.every((a) => a !== null)) this.inventFor(playerId);
+        this.maybeStartKits();
         break;
       }
       case 'draft': {
-        const cards = this.draftCards.get(playerId)!;
+        const cards = this.draftCards.get(playerId);
+        if (!cards) throw new GameError('Your abilities are still being made. Hang on!');
         if (input.data.picks.some((i) => i >= cards.length)) throw new GameError('No such card.');
         if (this.draftPicks.has(playerId)) throw new GameError('Your picks are locked in.');
         this.draftPicks.set(playerId, [...input.data.picks]);
+        this.startEffects(playerId);
         break;
       }
       case 'tournament': {
@@ -642,7 +664,10 @@ export class Room {
           if (a?.pending) answers[index] = { ...a, pending: false };
         }
         this.inventions.delete(job);
-        if (this.gameNo === game && !this.closed) this.touch();
+        if (this.gameNo === game && !this.closed) {
+          this.maybeStartKits();
+          this.touch();
+        }
       });
     this.inventions.add(job);
   }
@@ -723,6 +748,8 @@ export class Room {
         used: !!used[slot],
         description: used[slot] ? c.description : null,
         activation: c.activation ?? 'tap',
+        icon: c.icon ?? null,
+        story: used[slot] ? (c.story ?? null) : null,
       };
     });
   }
@@ -733,6 +760,172 @@ export class Room {
     const abilities = this.draftAbilities.get(playerId);
     if (!picks || !abilities) return [];
     return picks.map((i) => abilities[i]!).filter(Boolean);
+  }
+
+  // -------------------------------------------------------------------------
+  // Round 3: abilities from the stories (stage 9)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Starts the AI on a fighter's abilities as soon as every story about them is final (all 4
+   * answers in and no made-up answer still being written), often while others still answer.
+   */
+  private maybeStartKits(): void {
+    if (!this.opts.abilities || this.opts.dealKit) return;
+    if (this.phase !== 'survey' && this.phase !== 'draft') return;
+    for (const [author, answers] of this.surveyAnswers) {
+      const target = this.surveyTargets.get(author);
+      if (!target || this.kits.has(target) || this.kitJobs.has(target)) continue;
+      if (answers.every((a) => a !== null && !a.pending)) this.startKit(target);
+    }
+    // Nobody wrote about this fighter (e.g. round 2 skipped before questions arrived): stories are made up.
+    if (this.phase === 'draft') {
+      const written = new Set(this.surveyTargets.values());
+      for (const id of this.players.keys()) if (!written.has(id) && !this.kits.has(id) && !this.kitJobs.has(id)) this.startKit(id);
+    }
+  }
+
+  private startKit(targetId: string): void {
+    const ai = this.opts.abilities;
+    const p = this.players.get(targetId);
+    if (!ai || !p) return;
+    const job = ++this.jobCounter;
+    const game = this.gameNo;
+    this.kitJobs.set(targetId, job);
+    const stories = this.surveyStories(targetId).map((s) => ({
+      question: s.question,
+      answer: s.answer,
+      invented: s.invented,
+      by: this.players.get(s.authorId)?.name ?? 'a friend',
+    }));
+    const stale = () => this.gameNo !== game || this.closed || this.kitJobs.get(targetId) !== job;
+    ai.makeKit({ name: p.name, about: p.about, signature: p.look?.signature ?? '', spice: this.spice, stories, random: this.opts.random })
+      .then((entries) => {
+        if (!stale()) this.kits.set(targetId, { entries, source: 'ai' });
+      })
+      .catch((e: Error) => {
+        if (stale()) return;
+        this.opts.log?.(`Abilities for ${p.name}: using the hand-made library (${e.message.slice(0, 300)})`);
+        this.kits.set(targetId, { entries: libraryKit(this.opts.random, DRAFT_OFFERED), source: 'library' });
+      })
+      .finally(() => {
+        if (stale()) return;
+        this.kitJobs.delete(targetId);
+        this.kitArrived(targetId);
+      });
+  }
+
+  /** A kit is ready: draw its icons, and deal it if the draft is on. */
+  private kitArrived(id: string): void {
+    const kit = this.kits.get(id);
+    if (!kit) return;
+    this.drawIcons(id);
+    if (this.phase === 'draft' && !this.draftCards.has(id)) {
+      this.dealCards(id);
+      this.checkDraftWriting();
+    }
+    this.touch();
+  }
+
+  /** The art key of a fighter's card i in this game. */
+  private artKey(id: string, i: number): string {
+    return `g${this.gameNo}-${id}-${i}`;
+  }
+
+  /** Puts a ready kit on the fighter's draft cards. */
+  private dealCards(id: string): void {
+    const kit = this.kits.get(id);
+    if (!kit) return;
+    const abilities = kit.entries.map((k, i) => ({ ...k.ability, art: this.artKey(id, i) }));
+    this.draftAbilities.set(id, abilities);
+    this.draftCards.set(
+      id,
+      kit.entries.map((k, i) => ({ ...k.card, icon: this.art.get(this.artKey(id, i))?.icon ?? null, story: k.ability.story ?? null })),
+    );
+  }
+
+  /** Anyone still waiting on the AI gets a library kit (draft wait over, or round skipped). */
+  private dealMissingKits(): void {
+    for (const id of this.players.keys()) {
+      if (this.draftCards.has(id)) continue;
+      if (!this.kits.has(id)) {
+        this.kitJobs.delete(id);
+        this.kits.set(id, { entries: libraryKit(this.opts.random, DRAFT_OFFERED), source: 'library' });
+        this.drawIcons(id);
+      }
+      this.dealCards(id);
+    }
+    this.checkDraftWriting();
+  }
+
+  /** Once every fighter has cards, the picking clock starts. */
+  private checkDraftWriting(): void {
+    if (this.phase !== 'draft' || !this.draftWriting) return;
+    if ([...this.players.keys()].every((id) => this.draftCards.has(id))) {
+      this.draftWriting = false;
+      this.setDeadline(this.opts.timings.draftMs);
+    }
+  }
+
+  private setArt(key: string, part: Partial<AbilityArt>): void {
+    const old = this.art.get(key) ?? { icon: null, thing: null, impact: null };
+    this.art.set(key, { ...old, ...part });
+    this.artVersion++;
+  }
+
+  /** Asks the AI for a kit's 5 icons (phones show emoji until they arrive). */
+  private drawIcons(id: string): void {
+    const ai = this.opts.abilities;
+    const kit = this.kits.get(id);
+    if (!ai || !kit) return;
+    const game = this.gameNo;
+    const entries = kit.entries;
+    ai.drawIcons(entries.map((k) => k.ability))
+      .then((icons) => {
+        if (this.gameNo !== game || this.closed || this.kits.get(id)?.entries !== entries) return;
+        icons.forEach((icon, i) => this.setArt(this.artKey(id, i), { icon }));
+        const cards = this.draftCards.get(id);
+        if (cards) this.draftCards.set(id, cards.map((c, i) => ({ ...c, icon: icons[i] ?? c.icon ?? null })));
+        this.touch();
+      })
+      .catch((e: Error) => this.opts.log?.(`Icons for ${this.players.get(id)?.name ?? id}: none (${e.message.slice(0, 300)})`));
+  }
+
+  /** After the picks: the AI draws effect sprites for the 3 abilities (fights use plain visuals until then). */
+  private startEffects(id: string): void {
+    const ai = this.opts.abilities;
+    const picks = this.draftPicks.get(id);
+    const abilities = this.draftAbilities.get(id);
+    if (!ai || !picks || !abilities || this.effectsAsked.has(id)) return;
+    this.effectsAsked.add(id);
+    const game = this.gameNo;
+    const chosen = picks.map((i) => abilities[i]!).filter(Boolean);
+    ai.drawEffects(chosen)
+      .then((sprites) => {
+        if (this.gameNo !== game || this.closed) return;
+        chosen.forEach((a, i) => a.art && sprites[i] && this.setArt(a.art, sprites[i]!));
+        this.touch();
+      })
+      .catch((e: Error) => this.opts.log?.(`Effect art for ${this.players.get(id)?.name ?? id}: plain visuals (${e.message.slice(0, 300)})`));
+  }
+
+  /** Art of the drafted abilities, for the big screen: art key → grids. */
+  artFor(): Record<string, AbilityArt> {
+    const out: Record<string, AbilityArt> = {};
+    for (const [id, picks] of this.draftPicks) {
+      const abilities = this.draftAbilities.get(id) ?? [];
+      for (const i of picks) {
+        const key = abilities[i]?.art;
+        const art = key ? this.art.get(key) : undefined;
+        if (key && art) out[key] = art;
+      }
+    }
+    return out;
+  }
+
+  /** Where each fighter's abilities came from this game (for logs and tests). */
+  kitSource(id: string): 'ai' | 'library' | null {
+    return this.kits.get(id)?.source ?? null;
   }
 
   // -------------------------------------------------------------------------
@@ -767,12 +960,20 @@ export class Room {
         this.draftCards.clear();
         this.draftPicks.clear();
         this.draftAbilities.clear();
-        for (const id of ids) {
-          const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED);
-          this.draftCards.set(id, kit.map((k) => k.card));
-          this.draftAbilities.set(id, kit.map((k) => k.ability));
+        if (this.opts.dealKit || !this.opts.abilities) {
+          for (const id of ids) {
+            const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED);
+            this.kits.set(id, { entries: kit, source: 'library' });
+            this.dealCards(id);
+          }
+          this.setDeadline(t.draftMs);
+          break;
         }
-        this.setDeadline(t.draftMs);
+        // Stage 9: kits the AI finished during round 2 are dealt now, the rest as they arrive.
+        for (const id of ids) if (this.kits.has(id)) this.dealCards(id);
+        this.maybeStartKits();
+        this.draftWriting = ids.some((id) => !this.draftCards.has(id));
+        this.setDeadline(this.draftWriting ? t.draftAiWaitMs : t.draftMs);
         break;
       case 'tournament':
         this.matches = roundRobin(ids).map(([a, b]) => ({
@@ -834,8 +1035,12 @@ export class Room {
         }
         break;
       case 'draft':
+        this.dealMissingKits();
         for (const id of this.players.keys()) {
-          if (!this.draftPicks.has(id)) this.draftPicks.set(id, [0, 1, 2].slice(0, DRAFT_KEEP));
+          if (!this.draftPicks.has(id)) {
+            this.draftPicks.set(id, [0, 1, 2].slice(0, DRAFT_KEEP));
+            this.startEffects(id);
+          }
         }
         break;
       default:
@@ -1002,6 +1207,12 @@ export class Room {
       this.touch();
       return;
     }
+    if (this.phase === 'draft' && this.draftWriting) {
+      // The AI took too long for someone: the hand-made library deals their cards.
+      this.dealMissingKits();
+      this.touch();
+      return;
+    }
     if (this.phase === 'tournament') this.stepMatch();
     else this.finishPhase();
   }
@@ -1057,7 +1268,19 @@ export class Room {
     this.abilityUsed.clear();
   }
 
+  private clearKits(): void {
+    this.kits.clear();
+    this.kitJobs.clear();
+    this.draftWriting = false;
+    this.effectsAsked.clear();
+    if (this.art.size) {
+      this.art.clear();
+      this.artVersion++;
+    }
+  }
+
   private clearSurvey(): void {
+    this.clearKits();
     this.surveyTargets.clear();
     this.targetQuestions.clear();
     this.questionJobs.clear();
@@ -1140,6 +1363,9 @@ export class Room {
       tournament,
       spice: this.spice,
       surveyStatus: this.phase === 'survey' ? (this.surveyWriting ? 'writing' : 'answering') : null,
+      draftStatus: this.phase === 'draft' ? (this.draftWriting ? 'writing' : 'picking') : null,
+      kitsReady: this.phase === 'draft' ? [...this.draftCards.keys()] : [],
+      artVersion: this.artVersion,
     };
   }
 
@@ -1157,7 +1383,11 @@ export class Room {
       survey: this.phase === 'survey' && target ? this.surveyView(playerId, target) : null,
       draft:
         this.phase === 'draft'
-          ? { cards: this.draftCards.get(playerId) ?? [], picks: this.draftPicks.get(playerId) ?? null }
+          ? {
+              status: this.draftCards.has(playerId) ? 'ready' : 'writing',
+              cards: (this.draftCards.get(playerId) ?? []).map((c) => ({ ...c, description: '', story: null })),
+              picks: this.draftPicks.get(playerId) ?? null,
+            }
           : null,
       match: inMatch
         ? { index: this.currentMatch!, opponentId: m.a === playerId ? m.b : m.a, ready: m.ready.has(playerId) }

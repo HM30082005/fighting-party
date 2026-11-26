@@ -149,7 +149,7 @@ describe('game server', () => {
     await until(() => hs.pub?.phase === 'draft');
 
     // Round 3
-    await until(() => players.every((p) => p.s.priv?.draft));
+    await until(() => players.every((p) => p.s.priv?.draft?.status === 'ready'));
     for (const p of players) {
       expect(p.s.priv!.draft!.cards).toHaveLength(5);
       expect((await call(p.c, 'player:submit', { phase: 'draft', data: { picks: [0, 2, 4] } })).ok).toBe(true);

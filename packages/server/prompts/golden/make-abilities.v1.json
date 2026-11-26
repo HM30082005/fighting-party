@@ -1,0 +1,26 @@
+{
+  "note": "Each case must give a valid kit: 5 parseable abilities, a synergy and an anti-synergy pair (stage 8 kit rules), at least 4 with a buff/debuff/control block, at least 2 debuffing the opponent, at most 1 ultimate.",
+  "cases": [
+    { "name": "Sam, no limits", "target": "Sam", "about": "a person in a red hoodie and glasses; Here for the snacks", "signature": "red hoodie and glasses", "spice": "nolimits", "roles": ["normal", "wild", "normal", "dud", "normal"],
+      "stories": [
+        { "question": "What did Sam do the last time he got blackout drunk?", "answer": "Tried to order a kebab from a phone box and then fell asleep in the bath fully clothed", "invented": false, "by": "Priya" },
+        { "question": "What's Sam's worst habit in the group chat?", "answer": "Sends 40 voice notes in a row at 3am, each one 4 minutes long", "invented": false, "by": "Priya" },
+        { "question": "What food would Sam sell his soul for?", "answer": "Chicken nuggets. Ate 60 in one sitting for a bet and threw up on the bouncer", "invented": false, "by": "Priya" },
+        { "question": "Who is Sam's sworn enemy?", "answer": "The self-checkout machine at Tesco, which he once headbutted", "invented": true, "by": "Priya" }
+      ] },
+    { "name": "Priya, pub level, broken roll", "target": "Priya", "about": "a woman in a yellow summer dress and straw sun hat; Main character energy", "signature": "yellow dress and straw hat", "spice": "pub", "roles": ["broken", "normal", "normal", "normal", "dud"],
+      "stories": [
+        { "question": "What is Priya's legendary karaoke song?", "answer": "Total Eclipse of the Heart, every single time, and she cries at the 'turn around' bit", "invented": false, "by": "Tom" },
+        { "question": "What's the most embarrassing thing Priya did on a night out?", "answer": "Fell into the canal trying to take a sunset selfie", "invented": false, "by": "Tom" },
+        { "question": "What's Priya's catchphrase?", "answer": "'I'm literally SO calm right now' (she is not)", "invented": false, "by": "Tom" },
+        { "question": "What's Priya's secret power?", "answer": "Can find out anyone's ex in under two minutes", "invented": false, "by": "Tom" }
+      ] },
+    { "name": "Tom, family", "target": "Tom", "about": "a bearded man holding an acoustic guitar; Plays Wonderwall unprompted", "signature": "beard and acoustic guitar", "spice": "family", "roles": ["normal", "normal", "wild", "normal", "normal"],
+      "stories": [
+        { "question": "What talent does Tom think he has but definitely doesn't?", "answer": "Cooking. His 'famous' chilli set off every smoke alarm in the building", "invented": false, "by": "Sam" },
+        { "question": "How would Tom survive a zombie apocalypse?", "answer": "He'd play Wonderwall until the zombies left", "invented": false, "by": "Sam" },
+        { "question": "What's Tom always late for?", "answer": "Everything. He was late to his own birthday party", "invented": true, "by": "Sam" },
+        { "question": "What does Tom do when he loses at board games?", "answer": "Flips the board and goes for a 'walk' for an hour", "invented": false, "by": "Sam" }
+      ] }
+  ]
+}

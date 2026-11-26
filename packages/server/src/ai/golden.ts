@@ -21,6 +21,9 @@ import {
   type InventAnswersInput,
 } from './tasks.ts';
 import type { SpiceLevel, SurveyCategory } from '@fp/shared';
+import { drawEffectsTask, drawIconsTask, makeAbilitiesTask, kitProblems, parseKit, type MakeAbilitiesInput } from './abilityTasks.ts';
+import { LIBRARY } from '../abilities/library.ts';
+import { ICON_SIZE, IMPACT_SIZE, THING_SIZE, runDrawCommands, type AbilityRole } from '@fp/shared';
 import { shapeImage, type TestColor, type TestShape } from './testImages.ts';
 import { PROVIDER_IDS, type AIImage, type AITask, type ProviderId } from './types.ts';
 
@@ -69,7 +72,30 @@ function taskFor(prompt: string, c: Case): { task: AITask<any>; expect?: Record<
   if (prompt === 'invent-answer') {
     return { task: inventAnswersTask({ name: String(c.target), about: String(c.about), spice: c.spice as SpiceLevel, questions: c.questions as InventAnswersInput['questions'] }) };
   }
+  if (prompt === 'make-abilities') {
+    return {
+      task: makeAbilitiesTask({
+        name: String(c.target), about: String(c.about), signature: String(c.signature), spice: c.spice as SpiceLevel,
+        stories: c.stories as MakeAbilitiesInput['stories'], roles: c.roles as AbilityRole[],
+      }),
+    };
+  }
+  const lib = (names: unknown) => (names as string[]).map((n) => LIBRARY.find((a) => a.name === n)!);
+  if (prompt === 'draw-icons') return { task: { ...drawIconsTask(lib(c.library)), cache: false } };
+  if (prompt === 'draw-effects') return { task: { ...drawEffectsTask(lib(c.library)), cache: false } };
   throw new Error(`No golden runner for "${prompt}" yet`);
+}
+
+/** --art: the parsed kit or the drawings, in the terminal. */
+function printArt(name: string, v: any): void {
+  const show = (rows: string[]) => rows.map((r) => '      ' + r).join('\n');
+  if (name === 'make-abilities') {
+    const { abilities } = parseKit(v);
+    abilities.forEach((a) => console.log(`    ${a?.name}: ${a ? JSON.stringify(a.effects) : 'unusable'}`));
+    console.log(`    synergy: ${v.synergy}\n    anti: ${v.antiSynergy}\n    problems: ${kitProblems(v).join('; ') || 'none'}`);
+  }
+  if (name === 'draw-icons') for (const ic of v.icons) console.log(`    ${ic.name}\n${show(runDrawCommands(ic.commands, ICON_SIZE, ICON_SIZE))}`);
+  if (name === 'draw-effects') for (const e of v.effects) console.log(`    ${e.name}\n${show(runDrawCommands(e.thing, THING_SIZE, THING_SIZE))}\n${show(runDrawCommands(e.impact, IMPACT_SIZE, IMPACT_SIZE))}`);
 }
 
 const prompts = listPrompts().filter((p) => !only || p.name === only);
@@ -109,6 +135,7 @@ for (const p of prompts) {
           console.log(`  ✓ ${c.name} (${((Date.now() - t0) / 1000).toFixed(1)} s${tries > 1 ? `, ${tries} tries` : ''})`);
         }
         if (args.includes('--show')) console.log('    ' + JSON.stringify(res.value));
+        if (args.includes('--art')) printArt(p.name, res.value);
       } catch (e) {
         console.log(`  ✗ ${c.name}: ${(e as Error).message.slice(0, 400)}`);
       }

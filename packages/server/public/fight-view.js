@@ -208,6 +208,7 @@ export function createFightView(root, match) {
     const S = ART_SCALE;
     for (const pr of list) {
       const color = pr.color || (pr.owner === 'a' ? match.a : match.b).color;
+      if (pr.art && effects.drawArtShot(pr, now)) continue;
       if (pr.kind === 'drop' || (pr.size && pr.size !== 26)) { effects.drawShot(pr, color, now); continue; }
       const cx = Math.round(pr.x / S);
       const cy = Math.round((FLOOR_Y - pr.alt) / S);

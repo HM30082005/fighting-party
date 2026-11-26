@@ -2,6 +2,7 @@
 // Sends only changes (press and release). If the phone is upright or rotation-locked, the whole pad is
 // rotated 90° so it still works held sideways.
 import * as haptics from './haptics.js';
+import { gridDataUrl } from '/theme/pixel-art.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const TYPE_GLYPH = { melee: '👊', projectile: '☄️', defence: '🛡️', movement: '💨', ultimate: '⭐', zone: '🪤', support: '💚', curse: '🌀', chaos: '🎲' };
@@ -128,6 +129,7 @@ export function mountGamepad(root, io) {
     infoFor = slot;
     info.innerHTML = `<b>${esc(glyphFor(k.type))} ${esc(k.name)}</b> <span class="badge">${esc(k.type)}</span> <span class="badge">⏱ ${k.cooldown}s</span>
       <div>${k.description ? esc(k.description) : `${esc(k.hint)}<div class="muted small">Use it once to find out what it really does.</div>`}</div>
+      ${k.story ? `<div class="muted small">📖 ${esc(k.story)}</div>` : ''}
       ${HOW[k.activation] ? `<div class="muted small">${HOW[k.activation]}</div>` : ''}`;
     info.hidden = false;
   }
@@ -255,7 +257,13 @@ export function mountGamepad(root, io) {
       const slot = order[pos];
       const k = kit[slot];
       if (!k) return;
-      el.querySelector('.glyph').textContent = glyphFor(k.type);
+      const g = el.querySelector('.glyph');
+      const icon = k.icon ? gridDataUrl(k.icon, 2) : '';
+      if (g.dataset.icon !== (icon || k.type)) {
+        g.dataset.icon = icon || k.type;
+        if (icon) g.innerHTML = `<img class="px-icon" alt="" src="${icon}">`;
+        else g.textContent = glyphFor(k.type);
+      }
       el.setAttribute('aria-label', k.name);
       el.classList.toggle('passive', k.activation === 'passive');
       el.classList.toggle('spent', !!fight?.spent?.[slot]);

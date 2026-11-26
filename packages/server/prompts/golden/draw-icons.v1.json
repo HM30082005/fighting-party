@@ -1,0 +1,7 @@
+{
+  "note": "Icons for 5 library abilities: each must fill at least 70 of 576 pixels and all must differ.",
+  "cases": [
+    { "name": "five library abilities", "library": ["Spilled Drink", "Karaoke Mic", "Hangover", "Mic Drop", "Ghosted"] },
+    { "name": "five more", "library": ["Stink Bomb", "Bubble Wrap", "Wingman", "Lights Out", "Late Again"] }
+  ]
+}

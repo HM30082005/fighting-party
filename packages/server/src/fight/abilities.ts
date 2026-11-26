@@ -100,6 +100,8 @@ interface Entity {
   side: 1 | -1;
   /** Last attack (move start tick) that hit this summon, so one swing hits it once. */
   lastHitBy: number;
+  /** AI art key of the ability that made it (stage 9). */
+  art?: string;
 }
 
 interface Scheduled {
@@ -147,6 +149,8 @@ export class AbilityEngine {
   private callouts: CastCallout[] = [];
   private nextId = 1;
   private depth = 0;
+  /** Art key of the ability running now, so what it puts in the arena carries its AI art. */
+  private curArt: string | undefined = undefined;
   private phoneId = 0;
 
   constructor(private readonly sim: FightSim) {}
@@ -409,6 +413,8 @@ export class AbilityEngine {
     if (!sim.live || src.hp <= 0 || this.depth > LIMITS.maxPassiveDepth) return;
     const foe = sim.foe(src);
     this.depth++;
+    const prevArt = this.curArt;
+    this.curArt = a.art;
     try {
       let note: string | undefined;
       if (!o.copy) src.lastAbility = a;
@@ -436,7 +442,7 @@ export class AbilityEngine {
         } else list.push({ e, backfire: false });
       }
       if (!o.pulse || o.passive) {
-        this.callouts.push({ side: src.key, name: a.name, color: a.color ?? '', passive: !!o.passive, ...(note ? { note } : {}) });
+        this.callouts.push({ side: src.key, name: a.name, color: a.color ?? '', passive: !!o.passive, ...(note ? { note } : {}), ...(a.art ? { art: a.art } : {}) });
         if (!o.copy) this.trigger(foe, 'onFoeAbility');
       }
 
@@ -464,6 +470,7 @@ export class AbilityEngine {
       for (const [delay, group] of riderGroups) this.later(delay, () => this.reach(src, group, power, a, slot));
     } finally {
       this.depth--;
+      this.curArt = prevArt;
     }
   }
 
@@ -472,11 +479,13 @@ export class AbilityEngine {
     if (!delay || delay <= 0) return fn();
     if (this.scheduled.length >= LIMITS.maxScheduled) return; // engine limit: drop it
     const depth = this.depth;
+    const art = this.curArt;
     this.scheduled.push({
       at: this.tick + sec(delay),
       run: () => {
         this.depth = depth;
-        try { fn(); } finally { this.depth = 0; }
+        this.curArt = art;
+        try { fn(); } finally { this.depth = 0; this.curArt = undefined; }
       },
     });
   }
@@ -1026,6 +1035,7 @@ export class AbilityEngine {
       id: this.nextId++, kind: o.kind, owner: o.owner, x: o.x, alt: o.alt, w: o.w, h: o.h, dir: 1, born: this.tick,
       until: this.tick + Math.max(1, Math.round(o.life)), color: o.color, damage: 0, dps: 0, hp: 0, extra: 0, next: 0,
       riders: [], ability: null, slot: null, power: 1, landed: false, side: 1, lastHitBy: -1,
+      ...(this.curArt ? { art: this.curArt } : {}),
     };
     this.entities.push(e);
     return e;
@@ -1038,6 +1048,7 @@ export class AbilityEngine {
     const seen = [...this.entities];
     for (const e of seen) {
       if (!this.entities.includes(e)) continue; // removed by another entity this tick
+      this.curArt = e.art;
       const owner = e.owner === 'a' ? sim.a : sim.b;
       const foe = sim.foe(owner);
       const inZone = (f: Fighter) => Math.abs(f.x - e.x) <= e.w / 2 + sim.halfWidth(f) * 0.5 && f.alt < 30;
@@ -1142,6 +1153,7 @@ export class AbilityEngine {
       if (alive) keep.push(e);
     }
     // Keep the survivors, plus anything spawned while this loop ran (bursts from bombs...).
+    this.curArt = undefined;
     this.entities = this.entities.filter((e) => keep.includes(e) || !seen.includes(e));
   }
 
@@ -1366,6 +1378,7 @@ export class AbilityEngine {
     return this.projectiles.map((p) => ({
       id: p.id, x: Math.round(p.x), alt: Math.round(p.alt), dir: (p.vx < 0 ? -1 : 1) as 1 | -1, owner: p.owner,
       size: p.size, color: p.color, kind: p.kind, path: p.path,
+      ...(p.ability?.art ? { art: p.ability.art } : {}),
     }));
   }
 
@@ -1375,6 +1388,7 @@ export class AbilityEngine {
       id: e.id, kind: e.kind, owner: e.owner, x: Math.round(e.x), alt: Math.round(e.alt), w: Math.round(e.w), h: Math.round(e.h),
       dir: e.dir, t: Math.min(1, Math.max(0, (t - e.born) / Math.max(1, e.until - e.born))), color: e.color,
       ...(e.status ? { status: e.status } : {}),
+      ...(e.art ? { art: e.art } : {}),
     }));
   }
 

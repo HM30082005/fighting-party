@@ -22,6 +22,7 @@ import { Server, type Socket } from 'socket.io';
 import { AIService } from './ai/AIService.ts';
 import { registerAIRoutes } from './ai/routes.ts';
 import { createFighterMaker } from './fighters/FighterMaker.ts';
+import { createAbilityAI } from './abilities/AbilityMaker.ts';
 import { createSurveyAI } from './survey/SurveyWriter.ts';
 import { DEFAULT_TIMINGS, GameError, type Room, type RoomOptions, type Timings } from './rooms/Room.ts';
 import { RoomManager } from './rooms/RoomManager.ts';
@@ -115,6 +116,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     makeFighter: createFighterMaker(ai, (m) => console.log(`[party] ${m}`)),
     survey: createSurveyAI(ai, (m) => console.log(`[party] ${m}`)),
     dealKit: options.dealKit,
+    abilities: createAbilityAI(ai, (m) => console.log(`[party] ${m}`)),
     log: (m) => console.log(`[party] ${m}`),
     onHit: (room, { victimId, hit }) => {
       const sid = room.players.get(victimId)?.socketId;
@@ -158,6 +160,12 @@ export async function createGameServer(options: GameServerOptions = {}) {
   registerAIRoutes(app, ai);
   // Spectator page for friends far away: the same big screen, live from the server (no stream delay).
   app.get('/watch', (_req, reply) => reply.sendFile('host.html'));
+  /** AI-drawn art of the drafted abilities (stage 9), fetched by the big screen when artVersion changes. */
+  app.get<{ Params: { code: string } }>('/api/rooms/:code/art', (req, reply) => {
+    const room = manager.get(req.params.code);
+    if (!room) return reply.code(404).send({ ok: false, error: 'No such room' });
+    return reply.header('cache-control', 'no-store').send({ ok: true, art: room.artFor() });
+  });
   app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
   app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
     const room = manager.get(req.params.code);

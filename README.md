@@ -4,11 +4,12 @@ A private Jackbox-style party fighting game. The host's laptop runs the game and
 big screen (stream it on Discord); everyone else plays from their phone by opening a link.
 
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
-**stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)** and **stage 7 (roast survey)**.
+**stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)**, **stage 7 (roast survey)**,
+**stage 8 (ability engine)** and **stage 9 (AI abilities and blind draft)**.
 Round 1 turns each player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real
 fights (simulated on the server, drawn live on the big screen). Round 2 has everyone answer AI-written questions
-about a friend; the answers are stored for the abilities. Round 3 still uses placeholder cards and abilities are a
-fireball stand-in until stages 8 and 9.
+about a friend. Round 3 turns those stories into 5 abilities per fighter, with pixel icons; everyone picks 3 blind,
+and the AI then draws the effect art the big screen shows in the fights.
 
 ## Run it
 
@@ -29,7 +30,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 94 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # 124 tests, incl. a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -47,11 +48,37 @@ official `cloudflared` binary once (or uses one already installed, e.g. `brew in
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
 
+## AI abilities and blind draft (stage 9)
+
+Round 3: each fighter's 5 abilities are written by the AI from the 4 stories their friend told about them.
+
+- **Starts early.** As soon as all 4 stories about someone are final (often while others are still answering),
+  `make-abilities` starts for them (~25-45 s on Claude Code). Phones show "Brewing your abilities…" until their own
+  cards arrive, then they can pick straight away. After 150 s (`draftAiWaitMs`) anyone still waiting gets a kit
+  from the hand-made library, and so does anyone whose AI kit failed.
+- **Built from the stage 8 catalogue only.** The prompt shows the AI every building block with its ranges. An answer
+  is accepted only if all 5 parse, the kit has a synergy and an anti-synergy pair (`kit.ts`), at least 4 abilities
+  have a buff, debuff or control block, at least 2 debuff or control the opponent, and there is at most 1 ultimate;
+  otherwise the problems go back to the AI for another try.
+- **Balance stays with the server.** Roles are rolled before the call (about 35% of kits get a wild ability, 35% a
+  dud, 5% a broken one) and the AI is told which slot is which; `balanceToRole` then fixes the numbers.
+- **Icons.** `draw-icons` draws a 24x24 icon per ability with drawing commands (same palette and commands as the
+  fighters). They show on the draft cards, the gamepad buttons and next to the name when an ability is used.
+- **Blind draft.** Cards show name, icon, vague type, cooldown and hint. The description and the story behind it are
+  never sent to the phone before the ability is used once.
+- **Effect art.** After someone locks in, `draw-effects` draws a 16x16 "thing" (shot, falling object, bomb, turret)
+  and a 32x32 "impact" (blast, zone, cloud, wall) for each of their 3 abilities. The big screen fetches them from
+  `/api/rooms/CODE/art` and draws them over the plain stage 8 visuals; until they arrive the plain visuals are used.
+- **No AI?** With the AI switched off (or down) the game runs exactly as stage 8: library kits, emoji icons, plain
+  visuals.
+- Prompts `make-abilities`, `draw-icons`, `draw-effects` (v1) are locked; golden sets passed 3/3, 2/2, 2/2 on
+  Claude Code. `pnpm ai:golden --prompt draw-icons --art` prints the drawings in the terminal.
+
 ## Abilities (stage 8)
 
 The ability engine. Every ability is plain JSON (`Ability` in `packages/shared/src/abilities.ts`): a name, a vague
 hint for the blind draft, an activation, a target, a cooldown and up to 4 effects. Stage 9's AI writes these from the
-survey stories; for now the draft deals from 42 hand-made ones (`packages/server/src/abilities/library.ts`).
+survey stories (stage 9, below); 42 hand-made ones (`packages/server/src/abilities/library.ts`) are the fallback.
 
 - **88 effects, 18 statuses.** Damage (strikes, projectiles, beams, bombs, grabs, counters), buffs (shields, haste,
   rage, lifesteal, thorns, invisibility, revive), debuffs and control (stun, silence, disarm, root, freeze, slow,

@@ -1,6 +1,27 @@
 // Stage 8: generic pixel visuals for abilities on the big screen (zones, beams, summons, statuses,
 // arena effects, "Ability name!" callouts). Stage 9 adds AI-drawn effect art on top of these.
 import { drawFighter, ART_SCALE } from '/theme/fighter.js';
+import { gridCanvas } from '/theme/pixel-art.js';
+
+// -- Stage 9: the AI's ability art (icon, 16x16 thing, 32x32 impact), by art key
+const ART = new Map();
+let artFor = '';
+/** Fetches the room's ability art when its version changes (host-view calls this on every state). */
+export function loadAbilityArt(code, version) {
+  const want = `${code}:${version}`;
+  if (want === artFor) return;
+  artFor = want;
+  fetch(`/api/rooms/${encodeURIComponent(code)}/art`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((res) => {
+      if (!res?.ok || artFor !== want) return;
+      for (const [key, a] of Object.entries(res.art)) {
+        ART.set(key, { icon: gridCanvas(a.icon), thing: gridCanvas(a.thing), impact: gridCanvas(a.impact) });
+      }
+    })
+    .catch(() => { if (artFor === want) artFor = ''; });
+}
+const artOf = (key) => (key ? ART.get(key) : null);
 
 export const STATUS_ICONS = {
   Burning: '🔥', Soaked: '💧', Shocked: '⚡', Frozen: '🧊', Poisoned: '☠️', Drunk: '🍺', Stinky: '🦨',
@@ -37,7 +58,7 @@ export function createEffectsLayer(ctx, match, FLOOR_Y) {
 
   function callout(c, frame) {
     const f = frame[c.side];
-    callouts.push({ side: c.side, x: f.x, alt: f.alt + 260, text: `${c.name}!`, note: c.passive && !c.note ? 'passive' : c.note ?? '', color: colorOf(c.side, c.color), life: 75 });
+    callouts.push({ side: c.side, x: f.x, alt: f.alt + 260, text: `${c.name}!`, note: c.passive && !c.note ? 'passive' : c.note ?? '', color: colorOf(c.side, c.color), life: 75, art: c.art });
     if (callouts.length > 6) callouts.shift();
   }
 
@@ -113,8 +134,81 @@ export function createEffectsLayer(ctx, match, FLOOR_Y) {
   }
 
   // -- zones, walls and summons (behind the fighters)
+  /** Draws a grid canvas centred at (cx, cy), w x h stage px, optionally flipped and rotated. */
+  function sprite(img, cx, cy, w, h, { flip = false, rot = 0, alpha = 1 } = {}) {
+    if (!img) return;
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    ctx.translate(snap(cx), snap(cy));
+    if (rot) ctx.rotate(rot);
+    if (flip) ctx.scale(-1, 1);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    ctx.restore();
+  }
+
+  /** AI art for a zone, summon or bomb, drawn over the plain look. */
+  function entityArt(e, now, front) {
+    const art = artOf(e.art);
+    if (!art) return;
+    const pulse = 1 + (Math.floor(now / 150) % 2) * 0.06;
+    switch (e.kind) {
+      case 'hazard': case 'healZone': case 'trap':
+        if (front) return;
+        // a row of impact sprites along the zone, squashed onto the floor
+        for (let i = 0, n = Math.max(1, Math.round(e.w / 110)); i < n; i++) {
+          sprite(art.impact, e.x - e.w / 2 + (i + 0.5) * (e.w / n), FLOOR_Y - 26, (e.w / n) * 1.05, 64 * pulse, { alpha: 0.9 });
+        }
+        return;
+      case 'bomb': case 'turret':
+        if (!front) sprite(art.thing, e.x, FLOOR_Y - 34, 64, 64, { flip: e.dir === -1 });
+        return;
+      case 'wall':
+        if (!front) sprite(art.impact, e.x, y(e.h / 2), Math.max(80, e.w * 3), e.h, { alpha: 0.95 });
+        return;
+      case 'cloud':
+        if (front) sprite(art.impact, e.x, y(e.alt), 190 * pulse, 150 * pulse, { alpha: 0.95 });
+        return;
+      case 'marker':
+        if (!front) sprite(art.thing, e.x, y(160) + Math.sin(now / 120) * 8, 56, 56);
+        return;
+      case 'burst': case 'slam': {
+        if (!front) return;
+        const r = Math.max(60, e.w) * (0.5 + e.t * 0.7);
+        sprite(art.impact, e.x, y(e.alt), r * 2, (e.kind === 'slam' ? r : r * 2), { alpha: 1 - e.t * 0.8 });
+        return;
+      }
+      case 'beam': {
+        if (!front) return;
+        const len = Math.abs(e.w - 50);
+        const size = Math.max(48, e.h * 1.6);
+        for (let d = 0; d < len; d += size * 0.8) {
+          sprite(art.thing, e.x + e.dir * (50 + d), y(e.alt) + Math.sin(now / 60 + d) * 4, size, size, { flip: e.dir === -1 });
+        }
+        sprite(art.impact, e.x + e.dir * e.w, y(e.alt), size * 2.2 * pulse, size * 2.2 * pulse, { alpha: 0.9 });
+        return;
+      }
+    }
+  }
+
+  /** A shot or drop with AI art. Returns false when there is no art for it (yet). */
+  function drawArtShot(pr, now) {
+    const art = artOf(pr.art);
+    if (!art?.thing) return false;
+    const d = Math.max(40, (pr.size ?? 20) * 2.6);
+    const spin = pr.path === 'boomerang' || pr.path === 'bounce' ? (now / 90) % (Math.PI * 2) : 0;
+    const cy = y(pr.alt);
+    if (pr.kind !== 'drop') {
+      for (let i = 1; i <= 3; i++) sprite(art.thing, pr.x - pr.dir * i * d * 0.45, cy, d * (1 - i * 0.2), d * (1 - i * 0.2), { flip: pr.dir === -1, alpha: 0.35 - i * 0.08 });
+    }
+    sprite(art.thing, pr.x, cy, d, d, { flip: pr.dir === -1, rot: pr.kind === 'drop' ? Math.PI / 2 : spin });
+    return true;
+  }
+
   function drawBehind(f, now) {
     for (const e of f.entities ?? []) {
+      if (artOf(e.art)) entityArt(e, now, false);
+      if (artOf(e.art) && ['bomb', 'turret', 'wall', 'marker'].includes(e.kind)) continue;
       const c = colorOf(e.owner, e.color);
       const blink = Math.floor(now / 120) % 2;
       switch (e.kind) {
@@ -250,6 +344,10 @@ export function createEffectsLayer(ctx, match, FLOOR_Y) {
   // -- beams, bursts, clouds and callouts (in front)
   function drawFront(f, now, pos) {
     for (const e of f.entities ?? []) {
+      if (artOf(e.art)) {
+        entityArt(e, now, true);
+        if (['burst', 'slam', 'beam', 'cloud'].includes(e.kind)) continue;
+      }
       const c = colorOf(e.owner, e.color);
       switch (e.kind) {
         case 'beam': {
@@ -302,16 +400,24 @@ export function createEffectsLayer(ctx, match, FLOOR_Y) {
       const yy = y(p.alt + 270) - rise;
       ctx.globalAlpha = Math.min(1, c.life / 15);
       ctx.font = '22px "Press Start 2P", monospace';
+      const icon = artOf(c.art)?.icon;
+      const w = ctx.measureText(c.text).width;
+      const lead = icon ? 64 : 0;
+      // keep the whole callout (icon + name) on screen, on a dark backing so it reads on any background
+      const x = Math.min(1600 - 16 - w / 2, Math.max(16 + lead + w / 2, p.x));
+      ctx.fillStyle = 'rgba(30, 16, 32, 0.78)';
+      ctx.fillRect(x - w / 2 - lead - 10, yy - 34, w + lead + 20, c.note ? 74 : 46);
       ctx.fillStyle = '#1e1020';
-      ctx.fillText(c.text, p.x + 3, yy + 3);
+      ctx.fillText(c.text, x + 3, yy + 3);
       ctx.fillStyle = c.color;
-      ctx.fillText(c.text, p.x, yy);
+      ctx.fillText(c.text, x, yy);
+      if (icon) sprite(icon, x - w / 2 - 34, yy - 11, 48, 48);
       if (c.note) {
         ctx.font = '14px "Press Start 2P", monospace';
         ctx.fillStyle = '#1e1020';
-        ctx.fillText(c.note, p.x + 2, yy + 26);
+        ctx.fillText(c.note, x + 2, yy + 26);
         ctx.fillStyle = '#fff6c8';
-        ctx.fillText(c.note, p.x, yy + 24);
+        ctx.fillText(c.note, x, yy + 24);
       }
       ctx.globalAlpha = 1;
     }
@@ -319,6 +425,6 @@ export function createEffectsLayer(ctx, match, FLOOR_Y) {
 
   return {
     reset() { callouts.length = 0; sparks.length = 0; },
-    callout, fx, beginArena, endArena, shaking, drawBehind, drawAura, drawOver, drawShot, drawFront,
+    callout, fx, beginArena, endArena, shaking, drawBehind, drawAura, drawOver, drawShot, drawArtShot, drawFront,
   };
 }

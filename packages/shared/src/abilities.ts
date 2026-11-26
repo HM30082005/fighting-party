@@ -324,8 +324,25 @@ export interface Ability {
   cooldown: number;
   effects: Effect[];
   cost?: Cost;
-  /** Colour for the generic visuals until stage 9 draws real effect art. */
+  /** Colour for the generic visuals (and the AI art's main colour). */
   color?: string;
+  /** Stage 9: key of this ability's pixel art (icon + effect sprites), served by the room. */
+  art?: string;
+}
+
+// Stage 9: AI pixel art for abilities --------------------------------------------
+
+/** Ability icon (draft cards, phone buttons, big-screen callouts). */
+export const ICON_SIZE = 24;
+/** Effect sprites: the small thing that flies or stands (shot, bomb, turret...) and the big impact (blast, zone, cloud...). */
+export const THING_SIZE = 16;
+export const IMPACT_SIZE = 32;
+
+/** One ability's art as palette grids (rows of GRID_CHARS / '.'), null where not drawn (yet). */
+export interface AbilityArt {
+  icon: string[] | null;
+  thing: string[] | null;
+  impact: string[] | null;
 }
 
 // Limits ----------------------------------------------------------------------
@@ -414,6 +431,8 @@ export interface EntityFrame {
   color: string;
   /** Status the zone or cloud gives, for its look. */
   status?: StatusName;
+  /** Key of the ability's AI art (stage 9), if it has any. */
+  art?: string;
 }
 
 /** Extra per-fighter state on the big screen. */
@@ -439,6 +458,8 @@ export interface CastCallout {
   passive: boolean;
   /** Gamble that backfired, roulette pick, copycat target... */
   note?: string;
+  /** Key of the ability's AI art (stage 9): the icon shows next to the name. */
+  art?: string;
 }
 
 /** Arena-wide effect running now. */
