@@ -9,7 +9,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p .",
     "ai:golden": "tsx src/ai/golden.ts",
-    "ai:lock": "tsx src/ai/lock.ts"
+    "ai:lock": "tsx src/ai/lock.ts",
+    "fuzz": "tsx src/abilities/fuzz.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AIService } from '../src/ai/AIService.ts';
 import { createGameServer, type GameServer } from '../src/app.ts';
 import { parseTunnelUrl } from '../src/tunnel.ts';
+import { fixedKit } from '../src/abilities/library.ts';
+import { fireballFor } from '../src/fight/abilities.ts';
 
 type Client = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -186,6 +188,7 @@ describe('game server', () => {
     const fightServer = await createGameServer({
       port: 0, host: '127.0.0.1', pingEveryMs: 100,
       timings: { fightMs: 60_000, matchReadyMs: 60_000, fightIntroMs: 0 },
+      dealKit: () => fixedKit([4, 6, 8, 10, 12].map(fireballFor)),
     });
     const mk = (): Promise<Client> => {
       const c: Client = connect(fightServer.localUrl, { transports: ['websocket'], forceNew: true, reconnection: false });
@@ -274,7 +277,7 @@ describe('game server', () => {
       await until(() => last()[anaKey].pose === 'idle');
       a.emit('player:input', { button: 'ab1', down: true });
       await until(() => hits.length === 3);
-      expect(hits[2]!.move).toBe('ability');
+      expect(hits[2]!.move).toBe('Fireball');
       await until(() => (as.priv?.fight?.readyAt[1] ?? 0) > Date.now());
       await until(() => as.priv?.kit?.[1]?.description);
       a.emit('player:input', { button: 'ab1', down: false });

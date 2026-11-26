@@ -149,7 +149,7 @@ describe('fight simulation', () => {
       casts.push(...r.casts);
       res = res.concat(r.hits);
     }
-    expect(res.some((h) => h.move === 'ability' && h.damage === 12 && h.abilitySlot === 0)).toBe(true);
+    expect(res.some((h) => h.move === 'Fireball' && h.damage === 12 && h.abilitySlot === 0)).toBe(true);
     expect(f.a.abilityReadyTick[0]).toBeGreaterThan(f.tick);
     release(f, 'A', 'ab0');
     press(f, 'A', 'ab0'); // still cooling down: nothing happens

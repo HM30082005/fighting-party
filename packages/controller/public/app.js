@@ -552,6 +552,8 @@ function surveyScreen() {
 
 // --- Round 3: blind draft -----------------------------------------------------
 
+const ACTIVATION_LABEL = { charge: '✊ hold to charge', toggle: '🔁 on/off', channel: '✊ hold', passive: '⚙️ passive', ultimate: '⭐ once per fight' };
+
 function draftScreen() {
   const picks = new Set();
   portrait(`
@@ -565,7 +567,7 @@ function draftScreen() {
       <div class="card ${picks.has(c.id) ? 'picked' : ''}" data-card="${c.id}" role="button">
         <div class="icon">${glyphFor(c.type)}</div>
         <div class="body"><div class="name">${esc(c.name)}</div>
-          <div class="row small"><span class="badge">${esc(c.type)}</span><span class="badge">⏱ ${c.cooldown}s</span></div>
+          <div class="row small"><span class="badge">${esc(c.type)}</span><span class="badge">⏱ ${c.cooldown}s</span>${c.activation && c.activation !== 'tap' ? `<span class="badge">${esc(ACTIVATION_LABEL[c.activation] ?? c.activation)}</span>` : ''}</div>
           <div class="muted small">${esc(c.hint)}</div></div>
         <div class="check">${picks.has(c.id) ? '✅' : ''}</div>
       </div>`).join('');

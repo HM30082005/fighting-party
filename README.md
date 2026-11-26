@@ -47,6 +47,30 @@ official `cloudflared` binary once (or uses one already installed, e.g. `brew in
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
 
+## Abilities (stage 8)
+
+The ability engine. Every ability is plain JSON (`Ability` in `packages/shared/src/abilities.ts`): a name, a vague
+hint for the blind draft, an activation, a target, a cooldown and up to 4 effects. Stage 9's AI writes these from the
+survey stories; for now the draft deals from 42 hand-made ones (`packages/server/src/abilities/library.ts`).
+
+- **88 effects, 18 statuses.** Damage (strikes, projectiles, beams, bombs, grabs, counters), buffs (shields, haste,
+  rage, lifesteal, thorns, invisibility, revive), debuffs and control (stun, silence, disarm, root, freeze, slow,
+  confuse, drunk, poison, burn, marked and more), zones, walls, traps, summons, arena tricks (lights out, slow-mo,
+  low gravity) and phone tricks (hide a button, shuffle buttons, flip the d-pad, fake message; never Block).
+- **Activations.** Tap, charge (hold up to 2 s), toggle (drains HP), channel (rooted), passive (9 triggers like
+  "when hit" or "below 30% HP") and ultimate (once per fight).
+- **Status combos.** Soaked + Shocked stuns, Soaked + Burning makes steam, Frozen shatters on a big hit, Drunk +
+  Confused scrambles controls, Poisoned halves healing, Burning + Stinky explodes.
+- **Hard limits** (`LIMITS` in `FightSim.ts`): max 40 damage per hit, HP up to 150%, at most 2 s of control in any 5 s
+  then 1.5 s immunity, 12 projectiles, 2 summons, 4 zones, stat changes within ±60%, phone tricks under 4 s.
+- **Balance.** `power.ts` scores each ability in damage per cooldown. A kit's abilities each get a role: mostly
+  normal, sometimes wild (strong) or a dud, and about 1 in 20 is broken on purpose. Numbers and cooldowns are scaled to
+  fit. Kits are dealt with at least one synergy pair and one anti-synergy pair (`kit.ts`).
+- **Validation.** `parseAbility` accepts sloppy JSON (aliases, snake_case, milliseconds), clamps every number and
+  drops anything unknown, so AI mistakes can't break a fight.
+- **Fuzz test:** `pnpm fuzz` runs 10,000 random abilities (numbers at their extremes) in bot fights and fails on any
+  crash, freeze, broken limit or stuck fighter. `pnpm fuzz 2000 42` sets count and seed.
+
 ## Roast survey (stage 7)
 
 Round 2: everyone answers 4 questions about one friend on their phone (A about B, B about C, C about A, shuffled

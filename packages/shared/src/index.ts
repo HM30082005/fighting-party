@@ -4,8 +4,10 @@
  */
 import { z } from 'zod';
 import type { FighterLook } from './look.ts';
+import type { Activation, CastCallout, ArenaFx, EntityFrame, FighterExtras, PhoneFx, StatusName } from './abilities.ts';
 
 export * from './look.ts';
+export * from './abilities.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -285,6 +287,8 @@ export interface StubCard {
   hint: string;
   /** Full text, only shown to the owner after they've used it once. */
   description: string;
+  /** How it's used: tap, charge (hold), toggle, channel (hold), passive (no button) or ultimate (once). */
+  activation?: Activation;
 }
 
 /** One of your 3 drafted abilities, as your phone sees it. */
@@ -296,6 +300,7 @@ export interface KitAbility {
   /** Null until you've used it once in a fight. */
   description: string | null;
   used: boolean;
+  activation: Activation;
 }
 
 /** Your side of the fight you're in right now. */
@@ -309,6 +314,14 @@ export interface FightView {
   /** Your phone's measured round trip, and the delay added to even out both fighters. */
   pingMs: number | null;
   inputDelayMs: number;
+  /** Statuses on you right now, and on the opponent. */
+  statuses: StatusName[];
+  foeStatuses: StatusName[];
+  /** A trick the opponent is playing on your phone (stage 8), or null. */
+  phoneFx: PhoneFx | null;
+  /** Per ability: on (toggle running / channel or charge held), and spent (ultimate already used). */
+  abilityOn: boolean[];
+  spent: boolean[];
 }
 
 /** One fighter in a fight frame. x is the centre in arena pixels, alt the height of the feet above the floor. */
@@ -324,6 +337,8 @@ export interface FighterFrame {
   held: FightButton[];
   /** Measured round trip to this fighter's phone in ms, null until known. */
   ping: number | null;
+  /** Statuses, size, stealth, shield (stage 8 abilities). */
+  ex: FighterExtras;
 }
 
 export interface ProjectileFrame {
@@ -332,11 +347,18 @@ export interface ProjectileFrame {
   alt: number;
   dir: 1 | -1;
   owner: 'a' | 'b';
+  /** Radius in arena px. */
+  size: number;
+  color: string;
+  /** shot = thrown by an ability or turret, drop = falling from the sky (rain). */
+  kind: 'shot' | 'drop';
+  /** Spins / homes / boomerangs: for the look only. */
+  path: string;
 }
 
 /** Something to flash on screen: a hit spark, a block, a trip. */
 export interface FightFx {
-  kind: 'hit' | 'block' | 'trip';
+  kind: 'hit' | 'block' | 'trip' | 'heal' | 'dodge' | 'immune' | 'shatter' | 'boom';
   x: number;
   alt: number;
   damage: number;
@@ -360,6 +382,12 @@ export interface FightFrame {
   a: FighterFrame;
   b: FighterFrame;
   projectiles: ProjectileFrame[];
+  /** Zones, summons, beams, walls... (stage 8). */
+  entities: EntityFrame[];
+  /** Arena-wide effect (low gravity, lights out...), or null. */
+  arena: ArenaFx | null;
+  /** Abilities used since the last frame. */
+  callouts: CastCallout[];
   /** Effects that happened since the last frame. */
   fx: FightFx[];
   /** Winner once decided: 'a', 'b' or 'draw'. */

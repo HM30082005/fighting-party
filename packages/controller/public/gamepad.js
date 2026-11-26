@@ -4,7 +4,13 @@
 import * as haptics from './haptics.js';
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const TYPE_GLYPH = { melee: '👊', projectile: '☄️', defence: '🛡️', movement: '💨', ultimate: '⭐', zone: '🪤', support: '💚' };
+const TYPE_GLYPH = { melee: '👊', projectile: '☄️', defence: '🛡️', movement: '💨', ultimate: '⭐', zone: '🪤', support: '💚', curse: '🌀', chaos: '🎲' };
+const STATUS_ICONS = {
+  Burning: '🔥', Soaked: '💧', Shocked: '⚡', Frozen: '🧊', Poisoned: '☠️', Drunk: '🍺', Stinky: '🦨',
+  Slowed: '🐌', Weakened: '🥀', Vulnerable: '🎯', Marked: '❌', Stunned: '💫', Rooted: '🌱',
+  Silenced: '🤐', Confused: '😵‍💫', Enraged: '😡', Hyped: '🤩', Shielded: '🛡️',
+};
+const HOW = { charge: 'Hold to charge, let go to fire.', toggle: 'Tap to switch on, tap again to switch off.', channel: 'Hold to keep it going.', passive: 'Passive: works by itself, no button.', ultimate: 'Ultimate: once per fight.' };
 export const glyphFor = (type) => TYPE_GLYPH[String(type).toLowerCase().replace(/[^a-z]/g, '')] ?? '✨';
 
 /**
@@ -35,6 +41,7 @@ export function mountGamepad(root, io) {
         </div>
       </div>
       <div class="ab-info" id="gpInfo" hidden></div>
+      <div class="fake-msg" id="gpFake" hidden></div>
       <div class="ko" id="gpKo" hidden></div>
       <div class="ko count" id="gpCount" hidden></div>
     </div>`;
@@ -64,7 +71,9 @@ export function mountGamepad(root, io) {
 
   function paint() {
     pad.querySelectorAll('.arrow').forEach((el) => el.classList.toggle('on', held.has(el.classList[1])));
-    pad.querySelectorAll('[data-b]').forEach((el) => el.classList.toggle('on', held.has(el.dataset.b)));
+    pad.querySelectorAll('[data-b]').forEach((el) => {
+      if (!el.dataset.b.startsWith('ab')) el.classList.toggle('on', held.has(el.dataset.b));
+    });
   }
 
   // --- rotation: lay the pad out landscape whatever the phone does ---
@@ -118,7 +127,8 @@ export function mountGamepad(root, io) {
     if (!k) return;
     infoFor = slot;
     info.innerHTML = `<b>${esc(glyphFor(k.type))} ${esc(k.name)}</b> <span class="badge">${esc(k.type)}</span> <span class="badge">⏱ ${k.cooldown}s</span>
-      <div>${k.description ? esc(k.description) : `${esc(k.hint)}<div class="muted small">Use it once to find out what it really does.</div>`}</div>`;
+      <div>${k.description ? esc(k.description) : `${esc(k.hint)}<div class="muted small">Use it once to find out what it really does.</div>`}</div>
+      ${HOW[k.activation] ? `<div class="muted small">${HOW[k.activation]}</div>` : ''}`;
     info.hidden = false;
   }
   let infoTimer = 0;
@@ -136,18 +146,26 @@ export function mountGamepad(root, io) {
   }
 
   // --- buttons: each finger owns the button it pressed until it lifts ---
+  // Ability buttons can be shuffled by the opponent (stage 8): button i then fires ability order[i].
+  let order = [0, 1, 2];
   pad.querySelectorAll('[data-b]').forEach((el) => {
-    const b = el.dataset.b;
-    const slot = b.startsWith('ab') ? Number(b[2]) : null;
+    const pos = el.dataset.b.startsWith('ab') ? Number(el.dataset.b[2]) : null;
     let owner = null;
     let holdTimer = 0;
     let downAt = 0;
+    let b = el.dataset.b;
+    let slot = pos;
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       owner = e.pointerId;
       downAt = performance.now();
+      if (pos !== null) {
+        slot = order[pos];
+        b = `ab${slot}`;
+      }
       try { el.setPointerCapture(e.pointerId); } catch { /* finger already gone */ }
       press(b);
+      el.classList.add('on');
       if (slot !== null) {
         clearTimeout(holdTimer);
         holdTimer = setTimeout(() => showInfo(slot), 350);
@@ -164,6 +182,7 @@ export function mountGamepad(root, io) {
         else hideInfo(slot);
       }
       release(b);
+      el.classList.remove('on');
     };
     // Long-press menus (Android, desktop browsers emulating touch) also open the card.
     el.addEventListener('contextmenu', (e) => {
@@ -219,16 +238,63 @@ export function mountGamepad(root, io) {
       pad.querySelector('#gpMeBar').style.width = `${fight.hp}%`;
       pad.querySelector('#gpFoeBar').style.width = `${fight.opponentHp}%`;
     }
-    kit.forEach((k, i) => {
-      const el = pad.querySelector(`.ab${i}`);
-      el.querySelector('.glyph').textContent = glyphFor(k.type);
-      el.setAttribute('aria-label', k.name);
-    });
-    pad.querySelector('#gpStatus').textContent = view.status ?? (fight?.pingMs != null ? `📶 ${fight.pingMs} ms` : '');
+    applyPhoneFx(fight?.phoneFx ?? null);
+    paintAbilities();
+    const mine = (fight?.statuses ?? []).map((s) => STATUS_ICONS[s] ?? '').join(' ');
+    const ping = fight?.pingMs != null ? `📶 ${fight.pingMs} ms` : '';
+    pad.querySelector('#gpStatus').textContent = view.status ?? [mine, ping].filter(Boolean).join('  ');
     const ko = pad.querySelector('#gpKo');
     ko.hidden = !view.ko;
     ko.textContent = view.ko ?? '';
     if (view.ko) releaseEverything();
+  }
+
+  function paintAbilities() {
+    [0, 1, 2].forEach((pos) => {
+      const el = pad.querySelector(`.ab${pos}`);
+      const slot = order[pos];
+      const k = kit[slot];
+      if (!k) return;
+      el.querySelector('.glyph').textContent = glyphFor(k.type);
+      el.setAttribute('aria-label', k.name);
+      el.classList.toggle('passive', k.activation === 'passive');
+      el.classList.toggle('spent', !!fight?.spent?.[slot]);
+      el.classList.toggle('active', !!fight?.abilityOn?.[slot]);
+    });
+  }
+
+  // --- tricks the opponent plays on this phone (stage 8). Never the Block button, at most 4 s. ---
+  let phoneFxId = 0;
+  let phoneFxUntil = 0;
+  let buzzTimer = 0;
+  function applyPhoneFx(fx) {
+    if (!fx) {
+      if (phoneFxId) clearPhoneFx();
+      return;
+    }
+    if (fx.id === phoneFxId) return;
+    clearPhoneFx();
+    phoneFxId = fx.id;
+    phoneFxUntil = fx.until;
+    pad.classList.add(`fx-${fx.kind}`);
+    if (fx.kind === 'hideButton' && fx.button && fx.button !== 'block') pad.querySelector(`[data-b="${fx.button}"]`)?.classList.add('fx-hidden');
+    if (fx.kind === 'shuffle' && fx.order) order = fx.order;
+    if (fx.kind === 'buzz') buzzTimer = setInterval(() => haptics.hit(4, false), 260);
+    if (fx.kind === 'fakeMessage' || fx.kind === 'flipDpad') {
+      const box = pad.querySelector('#gpFake');
+      box.innerHTML = fx.kind === 'flipDpad' ? '🔄 <b>D-pad flipped!</b>' : `<small>Messages · now</small><b>${esc(fx.text ?? '')}</b>`;
+      box.hidden = false;
+    }
+    paintAbilities();
+  }
+  function clearPhoneFx() {
+    phoneFxId = 0;
+    clearInterval(buzzTimer);
+    order = [0, 1, 2];
+    pad.className = pad.className.replace(/\bfx-\S+/g, '').trim();
+    pad.querySelectorAll('.fx-hidden').forEach((el) => el.classList.remove('fx-hidden'));
+    pad.querySelector('#gpFake').hidden = true;
+    paintAbilities();
   }
 
   // Cooldown rings, animated locally from the server's "ready at" times.
@@ -245,14 +311,18 @@ export function mountGamepad(root, io) {
       count.textContent = text;
       count.hidden = !text || !pad.querySelector('#gpKo').hidden;
     }
-    kit.forEach((k, i) => {
-      const el = pad.querySelector(`.ab${i}`);
+    if (phoneFxId && now > phoneFxUntil) clearPhoneFx();
+    [0, 1, 2].forEach((pos) => {
+      const i = order[pos];
+      const k = kit[i];
+      if (!k) return;
+      const el = pad.querySelector(`.ab${pos}`);
       const left = Math.max(0, (fight.readyAt[i] ?? 0) - now);
       const frac = Math.min(1, left / (k.cooldown * 1000));
       el.style.setProperty('--cd', `${(frac * 100).toFixed(1)}%`);
       el.classList.toggle('cooling', left > 0);
       el.classList.toggle('ready', left === 0);
-      el.querySelector('.secs').textContent = left > 0 ? Math.ceil(left / 1000) : '';
+      el.querySelector('.secs').textContent = fight.spent?.[i] ? '✖' : left > 0 ? Math.ceil(left / 1000) : '';
     });
   }
   frame();
@@ -265,6 +335,7 @@ export function mountGamepad(root, io) {
 
   function unmount() {
     cancelAnimationFrame(raf);
+    clearInterval(buzzTimer);
     releaseEverything();
     removeEventListener('resize', rotate);
     removeEventListener('blur', releaseEverything);

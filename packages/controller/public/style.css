@@ -150,6 +150,22 @@ body.fighting #app { max-width: none; padding: 0; }
 .btn.ab .secs { position: absolute; font: 16px var(--px-title); color: #fff; pointer-events: none; }
 .btn.ab.cooling .glyph { opacity: 0.4; }
 .btn.ab.ready { border-color: var(--accent); }
+/* stage 8: passives fire by themselves, ultimates are spent after one use, toggles/channels glow while on */
+.btn.ab.passive { border-style: dashed; opacity: 0.75; }
+.btn.ab.passive::after { content: 'AUTO'; position: absolute; bottom: 8%; font: 9px var(--px-title); color: var(--muted); }
+.btn.ab.spent { filter: grayscale(1); opacity: 0.45; }
+.btn.ab.active { border-color: #fff; box-shadow: 0 0 0 4px var(--accent), 0 0 24px var(--accent); animation: ab-pulse 0.6s steps(2) infinite; }
+@keyframes ab-pulse { 50% { transform: scale(1.06); } }
+/* tricks the opponent plays on your phone */
+.fx-hidden { visibility: hidden; }
+.pad.fx-buzz { animation: pad-buzz 0.12s steps(2) infinite; }
+@keyframes pad-buzz { 50% { transform: translate(3px, -2px); } }
+.pad.rotated.fx-buzz { animation: none; }
+.fake-msg { position: absolute; left: 50%; top: 4%; transform: translateX(-50%); width: min(80%, 460px); z-index: 6; pointer-events: none;
+  background: rgba(245, 245, 250, 0.97); color: #111; border-radius: 16px; padding: 10px 16px; font: 16px system-ui, sans-serif;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; gap: 2px; }
+.fake-msg small { color: #666; font-size: 12px; }
+.fake-msg[hidden] { display: none; }
 .pad .fs { position: absolute; top: 6px; right: 8px; min-height: 0; padding: 4px 10px; font-size: 12px; background: var(--panel2); color: var(--muted); }
 .ab-info { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); width: min(70%, 420px); z-index: 5; pointer-events: none;
   background: var(--panel-solid); border: 3px solid var(--accent); padding: 12px 14px; font-size: 20px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5); }

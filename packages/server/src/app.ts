@@ -23,7 +23,7 @@ import { AIService } from './ai/AIService.ts';
 import { registerAIRoutes } from './ai/routes.ts';
 import { createFighterMaker } from './fighters/FighterMaker.ts';
 import { createSurveyAI } from './survey/SurveyWriter.ts';
-import { DEFAULT_TIMINGS, GameError, type Room, type Timings } from './rooms/Room.ts';
+import { DEFAULT_TIMINGS, GameError, type Room, type RoomOptions, type Timings } from './rooms/Room.ts';
 import { RoomManager } from './rooms/RoomManager.ts';
 import { Storage } from './storage.ts';
 
@@ -40,6 +40,8 @@ export interface GameServerOptions {
   logger?: boolean;
   /** The AI layer (stage 5). Default: settings and cache in the database's folder (memory only for an in-memory db). */
   ai?: AIService;
+  /** Deals draft cards (tests use fixed kits). Default: balanced kits from the ability library. */
+  dealKit?: RoomOptions['dealKit'];
 }
 
 interface SocketData {
@@ -112,6 +114,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     onChange: markDirty,
     makeFighter: createFighterMaker(ai, (m) => console.log(`[party] ${m}`)),
     survey: createSurveyAI(ai, (m) => console.log(`[party] ${m}`)),
+    dealKit: options.dealKit,
     log: (m) => console.log(`[party] ${m}`),
     onHit: (room, { victimId, hit }) => {
       const sid = room.players.get(victimId)?.socketId;

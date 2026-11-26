@@ -2,6 +2,7 @@
 // at the screen's refresh rate, a few ticks in the past so it can smooth between frames.
 import { esc } from '/common.js';
 import { drawFighter, drawShadow, ART_SCALE } from '/theme/fighter.js';
+import { createEffectsLayer, STATUS_ICONS } from '/fight-effects.js';
 
 export const FLOOR_Y = 822; // stage px where feet touch the sand
 const TICK_MS = 1000 / 60;
@@ -38,12 +39,13 @@ export function createFightView(root, match) {
   let raf = 0;
   let lastHp = { a: 100, b: 100 };
   let bannerKey = '';
+  const effects = createEffectsLayer(ctx, match, FLOOR_Y);
 
   function side(key, p) {
     return `<div class="fside ${key}" style="--pc:${esc(p.color)}">
       <div class="fname">${esc(p.name)}</div>
-      <div class="px-hp fhp"><i class="trail" id="trail-${key}" style="width:100%"></i><i id="hp-${key}" style="width:100%"></i></div>
-      <div class="fsub"><span class="fkeys" id="keys-${key}"></span><span class="fnet" id="net-${key}"></span></div>
+      <div class="px-hp fhp"><i class="trail" id="trail-${key}" style="width:100%"></i><i id="hp-${key}" style="width:100%"></i><i class="over" id="over-${key}" style="width:0%"></i></div>
+      <div class="fsub"><span class="fkeys" id="keys-${key}"></span><span class="fstat" id="st-${key}"></span><span class="fnet" id="net-${key}"></span></div>
     </div>`;
   }
 
@@ -51,13 +53,14 @@ export function createFightView(root, match) {
     const last = frames[frames.length - 1];
     if (last && last.fightId !== f.fightId) {
       // a different fight: start over
-      frames.length = 0; particles.length = 0; popups.length = 0; bannerKey = '';
+      frames.length = 0; particles.length = 0; popups.length = 0; bannerKey = ''; effects.reset();
     } else if (last && f.tick <= last.tick) return; // stale / duplicate
     frames.push(f);
     if (frames.length > 20) frames.shift();
     recvAt = performance.now();
     latestTick = f.tick;
     for (const fx of f.fx) spawnFx(fx);
+    for (const c of f.callouts ?? []) effects.callout(c, f);
     hud(f);
   }
 
@@ -65,7 +68,15 @@ export function createFightView(root, match) {
     for (const k of ['a', 'b']) {
       const hp = f[k].hp;
       const bar = $(`#hp-${k}`);
-      bar.style.width = `${hp}%`;
+      bar.style.width = `${Math.min(100, hp)}%`;
+      $(`#over-${k}`).style.width = `${Math.max(0, Math.min(50, hp - 100)) * 2}%`;
+      const st = f[k].ex?.statuses ?? [];
+      const stEl = $(`#st-${k}`);
+      const stKey = st.join(',') + '|' + (f[k].ex?.shield ?? 0);
+      if (stEl.dataset.k !== stKey) {
+        stEl.dataset.k = stKey;
+        stEl.innerHTML = st.map((x) => `<span title="${esc(x)}">${STATUS_ICONS[x] ?? '?'}</span>`).join('') + (f[k].ex?.shield ? `<span class="sh">🛡${f[k].ex.shield}</span>` : '');
+      }
       bar.className = hp <= 20 ? 'crit' : hp <= 45 ? 'low' : '';
       if (hp < lastHp[k]) {
         // the pale "trail" catches up a moment later, so you can see how much a hit took
@@ -110,6 +121,7 @@ export function createFightView(root, match) {
 
   function spawnFx(fx) {
     const y = FLOOR_Y - fx.alt;
+    if (effects.fx(fx, particles, popups)) return;
     const color = fx.kind === 'block' ? '#9ad8ff' : fx.kind === 'trip' ? '#ffe060' : '#fff3a0';
     const n = fx.kind === 'hit' ? 14 : 9;
     for (let i = 0; i < n; i++) {
@@ -161,6 +173,8 @@ export function createFightView(root, match) {
     const s = sample(Math.min(tick, latestTick));
     if (!s) return;
     ctx.save();
+    effects.beginArena(s.f);
+    if (effects.shaking(s.f)) shake = Math.max(shake, 6);
     if (shake > 0.3) {
       ctx.translate(Math.round((Math.random() - 0.5) * shake), Math.round((Math.random() - 0.5) * shake));
       shake *= 0.85;
@@ -168,23 +182,33 @@ export function createFightView(root, match) {
     const now = performance.now();
     const fa = fighterAt(s, 'a', tick);
     const fb = fighterAt(s, 'b', tick);
+    effects.drawBehind(s.f, now);
     drawShadow(ctx, fa.x, FLOOR_Y, fa.alt);
     drawShadow(ctx, fb.x, FLOOR_Y, fb.alt);
     // the one attacking is drawn on top
     const order = isAttack(fb.pose) && !isAttack(fa.pose) ? [['a', fa], ['b', fb]] : [['b', fb], ['a', fa]];
     for (const [k, f] of order) {
       const p = match[k];
-      drawFighter(ctx, { ...f, floorY: FLOOR_Y, color: p.color, seed: p.id, look: p.look, flash: now < flashUntil[k] });
+      const ex = s.f[k].ex ?? { scale: 1, alpha: 1, statuses: [], glow: null, shield: 0, charge: null };
+      effects.drawAura(k, f, ex, now);
+      drawFighter(ctx, {
+        ...f, floorY: FLOOR_Y, color: p.color, seed: p.id, look: p.look, flash: now < flashUntil[k],
+        scale: Math.max(2, Math.round(ART_SCALE * (ex.scale ?? 1))), alpha: ex.alpha ?? 1,
+      });
+      effects.drawOver(k, f, ex, now);
     }
     drawProjectiles(s.f.projectiles, now);
+    effects.drawFront(s.f, now, { a: fa, b: fb });
     drawParticles();
     ctx.restore();
+    effects.endArena(s.f, { a: fa, b: fb });
   }
 
   function drawProjectiles(list, now) {
     const S = ART_SCALE;
     for (const pr of list) {
-      const color = (pr.owner === 'a' ? match.a : match.b).color;
+      const color = pr.color || (pr.owner === 'a' ? match.a : match.b).color;
+      if (pr.kind === 'drop' || (pr.size && pr.size !== 26)) { effects.drawShot(pr, color, now); continue; }
       const cx = Math.round(pr.x / S);
       const cy = Math.round((FLOOR_Y - pr.alt) / S);
       const wob = Math.floor(now / 80) % 2;
@@ -224,7 +248,7 @@ export function createFightView(root, match) {
       ctx.globalAlpha = Math.min(1, p.life / 15);
       ctx.fillStyle = '#1e1020';
       ctx.fillText(p.text, p.x + 4, p.y + 4);
-      ctx.fillStyle = p.block ? '#9ad8ff' : '#fff36a';
+      ctx.fillStyle = p.heal ? '#7dff9a' : p.block ? '#9ad8ff' : '#fff36a';
       ctx.fillText(p.text, p.x, p.y);
       ctx.globalAlpha = 1;
     }

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_TIMINGS, Room } from '../src/rooms/Room.ts';
 import { RoomManager, randomRoomCode } from '../src/rooms/RoomManager.ts';
 import { roundRobin, surveyLoop } from '../src/rooms/schedule.ts';
+import { fixedKit } from '../src/abilities/library.ts';
+import { fireballFor } from '../src/fight/abilities.ts';
 
 const makeRoom = (onGameEnd = vi.fn()) =>
   new Room('BCDF', { timings: DEFAULT_TIMINGS, random: Math.random, onChange: () => {}, onGameEnd });
@@ -140,6 +142,7 @@ describe('fight in a room', () => {
     const room = new Room('BCDF', {
       timings, random: () => 0.1, onChange: () => {},
       onHit: (h) => hits.push(h), onFrame: (f) => frames.push(f),
+      dealKit: () => fixedKit([4, 6, 8, 10, 12].map(fireballFor)),
     });
     room.addPlayer('Ana');
     room.addPlayer('Ben');
@@ -172,7 +175,7 @@ describe('fight in a room', () => {
     room.input(m.a, 'ab0', false);
     vi.advanceTimersByTime(1000);
     expect(hits).toHaveLength(1);
-    expect(hits[0]!.hit).toMatchObject({ move: 'ability', damage: 12 });
+    expect(hits[0]!.hit).toMatchObject({ move: 'Fireball', damage: 12 });
     expect(room.privateState(m.b)!.fight!.hp).toBe(88);
     expect(room.privateState(m.a)!.fight!.readyAt[0]).toBeGreaterThan(Date.now());
     expect(room.kit(m.a)![0]!.description).toBeTruthy();

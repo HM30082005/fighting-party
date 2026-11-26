@@ -31,6 +31,7 @@ import {
   type Standing,
   type StubCard,
   type TournamentView,
+  type Ability,
   playerSubmitSchema,
 } from '@fp/shared';
 import { roundRobin, surveyLoop } from './schedule.ts';
@@ -38,7 +39,7 @@ import { FightSim, TICK_MS, type SimHit } from '../fight/FightSim.ts';
 import { LagTracker } from '../fight/lag.ts';
 import { photoFromDataUrl, type FighterMakerFn } from '../fighters/FighterMaker.ts';
 import { randomLook } from '../fighters/looks.ts';
-import { stubCards } from './stubContent.ts';
+import { libraryKit, type DraftEntry } from '../abilities/library.ts';
 import { bankQuestions, madeUpAnswer, pickCategories, type SurveyQuestion } from '../survey/questionBank.ts';
 import type { SurveyAI } from '../survey/SurveyWriter.ts';
 
@@ -145,6 +146,11 @@ export interface RoomOptions {
   makeFighter?: FighterMakerFn;
   /** Writes round 2 questions and made-up answers (stage 7). Without it the backup bank is used. */
   survey?: SurveyAI;
+  /**
+   * Deals one player's 5 draft cards with the abilities behind them. Default: a balanced kit
+   * from the hand-made library (stage 8); stage 9 plugs the AI in here.
+   */
+  dealKit?: (playerId: string, random: () => number) => DraftEntry[];
   log?: (msg: string) => void;
 }
 
@@ -208,6 +214,8 @@ export class Room {
   /** "Make something up" answers the AI is writing. */
   private inventions = new Set<Promise<void>>();
   private draftCards = new Map<string, StubCard[]>();
+  /** The real abilities behind each player's draft cards (stage 8: from the library; stage 9: the AI). */
+  private draftAbilities = new Map<string, Ability[]>();
   private draftPicks = new Map<string, number[]>();
   private matches: Match[] = [];
   private currentMatch: number | null = null;
@@ -714,8 +722,17 @@ export class Room {
         hint: c.hint,
         used: !!used[slot],
         description: used[slot] ? c.description : null,
+        activation: c.activation ?? 'tap',
       };
     });
+  }
+
+  /** The 3 drafted abilities a fighter takes into a fight. */
+  kitAbilities(playerId: string): Ability[] {
+    const picks = this.draftPicks.get(playerId);
+    const abilities = this.draftAbilities.get(playerId);
+    if (!picks || !abilities) return [];
+    return picks.map((i) => abilities[i]!).filter(Boolean);
   }
 
   // -------------------------------------------------------------------------
@@ -749,7 +766,12 @@ export class Room {
       case 'draft':
         this.draftCards.clear();
         this.draftPicks.clear();
-        for (const id of ids) this.draftCards.set(id, stubCards(DRAFT_OFFERED, r));
+        this.draftAbilities.clear();
+        for (const id of ids) {
+          const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED);
+          this.draftCards.set(id, kit.map((k) => k.card));
+          this.draftAbilities.set(id, kit.map((k) => k.ability));
+        }
         this.setDeadline(t.draftMs);
         break;
       case 'tournament':
@@ -841,9 +863,10 @@ export class Room {
     const m = this.current()!;
     const t = this.opts.timings;
     m.status = 'fighting';
-    this.fight = new FightSim(m.a, m.b, (id) => (this.kit(id) ?? []).map((k) => k.cooldown), {
+    this.fight = new FightSim(m.a, m.b, (id) => this.kitAbilities(id), {
       introTicks: Math.round(t.fightIntroMs / TICK_MS),
       fightTicks: Math.round(t.fightMs / TICK_MS),
+      seed: Math.floor(this.opts.random() * 2 ** 31),
     });
     this.fightT0 = Date.now();
     this.fightId = ++fightCounter;
@@ -879,6 +902,12 @@ export class Room {
         this.opts.onHit?.(this.toFightHit(h));
       }
     }
+    // Statuses, phone tricks and toggles show on the phones: resend when they change.
+    const sig = this.fightSignature(f);
+    if (sig !== this.lastFightSig) {
+      this.lastFightSig = sig;
+      changed = true;
+    }
     if (f.decided && !wasDecided) {
       // Freeze the clock on screens at the moment of the KO.
       this.deadline = null;
@@ -890,6 +919,14 @@ export class Room {
     }
     if (f.over) return this.endFight();
     if (changed) this.touch();
+  }
+
+  private lastFightSig = '';
+
+  private fightSignature(f: FightSim): string {
+    const one = (x: typeof f.a) =>
+      `${[...x.statuses.keys()].join(',')}|${x.phoneFx?.id ?? 0}|${x.toggleStart.map((t) => (t >= 0 ? 1 : 0)).join('')}|${x.hold?.slot ?? '-'}|${x.spent.map(Number).join('')}`;
+    return `${one(f.a)}#${one(f.b)}`;
   }
 
   private toFightHit(h: SimHit): FightHit {
@@ -917,6 +954,9 @@ export class Room {
       a: f.fighterFrame(f.a, this.lag.ping(f.a.id)),
       b: f.fighterFrame(f.b, this.lag.ping(f.b.id)),
       projectiles: f.projectileFrames(),
+      entities: f.engine.entityFrames(),
+      arena: f.engine.arenaFrame(),
+      callouts: f.engine.takeCallouts(),
       fx: f.takeFx(),
       winner: f.winner,
       inputDelayMs: Math.max(this.lag.inputDelay(f.a.id, f.b.id), this.lag.inputDelay(f.b.id, f.a.id)),
@@ -1008,6 +1048,7 @@ export class Room {
     this.clearSurvey();
     this.gameNo++;
     this.draftCards.clear();
+    this.draftAbilities.clear();
     this.draftPicks.clear();
     this.matches = [];
     this.currentMatch = null;
@@ -1150,10 +1191,15 @@ export class Room {
     return {
       hp: me.hp,
       opponentHp: foe.hp,
-      readyAt: me.abilityReadyTick.map(ms),
+      readyAt: me.abilityReadyTick.map((t) => (t >= Number.MAX_SAFE_INTEGER ? 0 : ms(t))),
       startsAt: Math.round(this.fightT0 + f.fightStartTick * TICK_MS),
       pingMs: this.lag.ping(playerId),
       inputDelayMs: this.lag.inputDelay(me.id, foe.id),
+      statuses: [...me.statuses.keys()],
+      foeStatuses: [...foe.statuses.keys()],
+      phoneFx: f.engine.phoneFx(me, (tick) => Math.round(this.fightT0 + tick * TICK_MS)),
+      abilityOn: me.kit.map((_, i) => me.toggleStart[i]! >= 0 || me.hold?.slot === i),
+      spent: me.kit.map((_, i) => !!me.spent[i]),
     };
   }
 
