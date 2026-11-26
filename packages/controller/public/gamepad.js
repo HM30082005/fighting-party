@@ -63,14 +63,14 @@ function getStickArt() {
 
 /**
  * @param {HTMLElement} root
- * @param {{ send: (button: string, down: boolean) => void, releaseAll: () => void, serverNow: () => number, keysAllowed?: () => boolean }} io
+ * @param {{ send: (button: string, down: boolean) => void, releaseAll: () => void, serverNow: () => number, keysAllowed?: () => boolean, onPause?: () => void }} io
  */
 export function mountGamepad(root, io) {
   root.innerHTML = `
     <div class="pad" id="pad">
       <div class="pad-top">
         <div class="mine"><div class="spread"><span id="gpMe"></span><span id="gpMeHp"></span></div><div class="hpbar"><div id="gpMeBar"></div></div></div>
-        <div class="mid"><div class="timer" id="gpTimer"></div><button class="move-toggle" id="gpMove" type="button"></button></div>
+        <div class="mid"><div class="timer" id="gpTimer"></div><div class="mid-btns"><button class="move-toggle" id="gpMove" type="button"></button><button class="move-toggle pause-btn" id="gpPause" type="button" aria-label="Pause the fight" hidden>pause</button></div></div>
         <div class="foe"><div class="spread"><span id="gpFoeHp"></span><span id="gpFoe"></span></div><div class="hpbar"><div id="gpFoeBar"></div></div></div>
       </div>
       <div class="pad-body">
@@ -287,6 +287,16 @@ export function mountGamepad(root, io) {
   applyMoveMode();
   rotate();
 
+  // --- pause (stage 12): only when the host's Settings allow it ---
+  const pauseBtn = pad.querySelector('#gpPause');
+  pauseBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    haptics.tick();
+    releaseEverything();
+    io.onPause?.();
+  });
+
   // --- ability info: press and hold an ability button to see what it does ---
   const info = pad.querySelector('#gpInfo');
   let infoFor = null;
@@ -399,6 +409,8 @@ export function mountGamepad(root, io) {
   let fight = null;
   let kit = [];
   function update(view) {
+    pauseBtn.hidden = !view.canPause;
+    if (view.paused) releaseEverything();
     fight = view.fight;
     kit = view.kit ?? [];
     pad.querySelector('#gpMe').textContent = view.meName;
@@ -523,5 +535,5 @@ export function mountGamepad(root, io) {
     root.innerHTML = '';
   }
 
-  return { update, setTimer, unmount };
+  return { update, setTimer, unmount, el: pad, releaseAll: releaseEverything };
 }

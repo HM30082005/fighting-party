@@ -58,6 +58,30 @@ export const DEMOS = {
   'fight-ready': () => tournament('waiting'),
   fight: () => tournament('fighting'),
   'fight-over': () => tournament('done'),
+  pause: () => {
+    const r = tournament('fighting');
+    r.pauseEnabled = true;
+    r.deadline = null;
+    const ab = (name, type, activation, cooldown, description) => ({ name, type, activation, cooldown, description, icon: null });
+    r.pause = {
+      byId: 'p2', at: Date.now(), resumeAt: null,
+      fighters: [
+        { playerId: 'p1', fighting: true, hidden: 1, known: [
+          ab('Kebab Shop Sprint', 'movement', 'tap', 6, 'Dashes forward and leaves a greasy puddle that makes the opponent Slowed for 3 s.'),
+          ab('Group Chat Silence', 'curse', 'tap', 12, 'Silences the opponent for 2 s and Marks them: the next hit does 8 bonus damage.'),
+        ] },
+        { playerId: 'p2', fighting: true, hidden: 2, known: [ab('3 AM Karaoke', 'zone', 'channel', 10, 'Hold: a cloud of noise follows the opponent, 2 damage a second and Confused.')] },
+        { playerId: 'p0', fighting: false, hidden: 3, known: [] },
+        { playerId: 'p3', fighting: false, hidden: 0, known: [
+          ab('Soggy Chips', 'projectile', 'tap', 5, 'Throws chips that make the opponent Soaked for 4 s.'),
+          ab('Pub Quiz Rage', 'support', 'passive', 8, 'Below 30% HP: Enraged for 5 s.'),
+          ab('Taxi Home', 'ultimate', 'ultimate', 20, 'Once per fight: teleports to the far corner and heals 15 HP.'),
+        ] },
+        { playerId: 'p4', fighting: false, hidden: 3, known: [] },
+      ],
+    };
+    return r;
+  },
   results: () => {
     const r = tournament('done');
     r.phase = 'results';
@@ -154,11 +178,11 @@ export function runDemo(view, initial = 'lobby') {
   const show = (k) => {
     clearInterval(fightTimer);
     view.render(DEMOS[k]());
-    if (k === 'fight') {
+    if (k === 'fight' || k === 'pause') {
       // 30 frames a second, two ticks per frame, like the server.
       let tick = 0;
       const idx = DEMOS.fight().tournament.currentIndex;
-      fightTimer = setInterval(() => { tick += 2; view.frame(demoFrame(tick, idx)); }, 1000 / 30);
+      fightTimer = setInterval(() => { tick += 2; view.frame(demoFrame(tick, idx)); if (k === 'pause' && tick > 300) clearInterval(fightTimer); }, 1000 / 30);
     }
     bar.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.demo === k));
   };

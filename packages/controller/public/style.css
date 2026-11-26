@@ -201,6 +201,8 @@ body.fighting #app { max-width: none; padding: 0; }
 
 /* Movement switch (top middle) and the floating joystick. */
 .pad-top .mid { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.pad-top .mid-btns { display: flex; gap: 8px; }
+.pad .pause-btn { font-size: 12px; padding: 4px 10px 5px; }
 .pad .move-toggle { min-height: 0; padding: 5px 8px 6px; font: 8px var(--px-title); background: #4a3048; color: var(--muted); text-shadow: none;
   box-shadow: inset 2px 2px 0 #6e4a6a, inset -2px -3px 0 #2a1628, 0 0 0 2px var(--night); }
 .dpad { grid-column: 1; grid-row: 1; }
@@ -223,3 +225,10 @@ body.fighting #app { max-width: none; padding: 0; }
 .move-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .move-pick button { font-size: 11px; padding: 12px 8px 15px; }
 .move-pick button.sel { background: var(--accent); }
+
+/* Stage 12: the Learn button on every screen (bottom right), and the pause button between fights. */
+#learnFab { position: fixed; z-index: 60; right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom));
+  min-height: 0; padding: 9px 11px 11px; font-size: 11px; }
+body.fighting #learnFab { display: none; }
+#app { padding-bottom: calc(max(16px, env(safe-area-inset-bottom)) + 60px); }
+body.fighting #app { padding-bottom: 0; }

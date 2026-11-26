@@ -9,6 +9,8 @@ export function emit(socket, event, ...args) {
 // Countdown that corrects for the difference between this device's clock and the server's.
 let skew = 0;
 export function noteServerTime(serverNow) { skew = serverNow - Date.now(); }
+/** The server's clock, as far as this page knows it. */
+export const serverTime = () => Date.now() + skew;
 export function secondsLeft(deadline) {
   if (!deadline) return null;
   return Math.max(0, Math.ceil((deadline - (Date.now() + skew)) / 1000));

@@ -6,7 +6,7 @@ big screen (stream it on Discord); everyone else plays from their phone by openi
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
 **stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)**, **stage 7 (roast survey)**,
 **stage 8 (ability engine)**, **stage 9 (AI abilities and blind draft)**, **stage 10 (tournament, saved fighters
-and bots)** and **stage 11 (advanced room settings, PC gamepad and keyboard)**.
+and bots)**, **stage 11 (room settings, PC gamepad and keyboard)** and **stage 12 (pause and Learn)**.
 Round 1 turns each player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real
 fights (simulated on the server, drawn live on the big screen). Round 2 has everyone answer AI-written questions
 about a friend. Round 3 turns those stories into 5 abilities per fighter, with pixel icons; everyone picks 3 blind,
@@ -49,10 +49,30 @@ official `cloudflared` binary once (or uses one already installed, e.g. `brew in
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
 
-## PC players: advanced room settings, gamepad and keyboard (stage 11)
+## Pause and Learn (stage 12)
 
-- **Advanced room settings (host).** In the lobby click **Advanced settings** (next to the join address), or **Room
-  settings** in the host bar at any time. Two switches, each on or off: **Gamepad control** and **Keyboard control**.
+- **Settings → "Too fast for you buddy? (Enable Pause)".** Off by default; the host page remembers the last choice.
+  When it's on, anyone can pause a live fight: the **Pause** button on the phone gamepad (top middle), **Pause the
+  fight** on the phones of players who are watching, **Start** or **Esc** (or the Pause button) on the PC play page,
+  and **Pause** in the host bar or the **P** key on the big screen. The fight freezes for everyone, held buttons are
+  let go, and the clock, cooldowns and statuses stand still. Only the player who paused or the host can unpause; then a
+  3-2-1 runs (anyone can pause again during it) and the fight carries on exactly where it stopped. No limit per fight.
+  Switching the setting off mid-pause lets the fight go on. Skipping a paused fight ends it as usual.
+- **Pause screen.** On every screen: who paused, Unpause / Learn buttons, your own 3 abilities (hints for the ones you
+  haven't used yet), and everyone's abilities seen so far. An ability only shows what it does once it has been used
+  (the same rule as before); the rest show as "not seen yet". The two fighters come first.
+- **Learn.** Every effect in the game and how effects interact: Basics, Abilities (tap, charge, toggle, channel,
+  passive, ultimate and every passive trigger), Statuses, Combos (Soaked + Shocked = zap and the rest), Every effect
+  (all 80+ building blocks of the stage 8 catalogue) and Limits (the control cap, biggest hit...). Searchable.
+  Open it from **any** phone screen (the **Learn** button bottom right, and on the pause screen), from the PC play page
+  (Learn at the top), and from the host bar. The words live in `packages/shared/src/learn.ts` (served at `/api/learn`)
+  and `packages/server/public/learn/pause.js`, ready for translating in stage 13.
+- Preview the big screen's pause screen without phones: `/host?demo=pause`.
+
+## PC players: room settings, gamepad and keyboard (stage 11)
+
+- **Settings (host).** In the lobby click **Settings** (next to the join address), or **Settings** in the host bar
+  at any time. Two switches, each on or off: **Gamepad control** and **Keyboard control**.
   Off means that control is ignored (the server drops its presses, and anything it was holding is let go). Phones
   always work. The host page remembers your last choice for the next room.
 - **PC play page: `/pc?room=CODE`.** Its own address, separate from the view-only `/watch` page. It shows the big

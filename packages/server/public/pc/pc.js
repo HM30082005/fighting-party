@@ -7,6 +7,7 @@ import { gridDataUrl } from '/theme/pixel-art.js';
 import { ACTIONS, chordName, createResolver } from '/pc/binds.js';
 import { createGamepads, createKeyboard } from '/pc/devices.js';
 import { loadBinds, openControls, saveBinds, shortPad } from '/pc/controls-ui.js';
+import { isLearnOpen, openLearn } from '/learn/learn.js';
 
 const params = new URLSearchParams(location.search);
 const urlRoom = (params.get('room') || '').toUpperCase();
@@ -25,7 +26,14 @@ let attachError = '';
 let binds = loadBinds();
 let controlsUi = null;
 
-const view = createHostView(root, { watch: true, pc: true, code: urlRoom });
+const view = createHostView(root, {
+  watch: true,
+  pc: true,
+  code: urlRoom,
+  // Stage 12: the pause screen shows this player's own abilities (with hints) and lets them unpause.
+  pauseFor: () => ({ meId: attached ? me?.playerId ?? null : null, kit: attached ? me?.kit ?? null : null }),
+  onPause: (on) => pause(on),
+});
 
 // --- the HUD on top of the big screen ------------------------------------------
 const hud = document.createElement('div');
@@ -33,6 +41,8 @@ hud.id = 'pcHud';
 hud.innerHTML = `
   <div class="pc-top">
     <div class="pc-chip" id="pcDev"></div>
+    <button class="px-btn dark" id="pcPause" title="Pause the fight (Start or Esc)" hidden>Pause</button>
+    <button class="px-btn dark" id="pcLearn" title="Every effect in the game and how they interact">Learn</button>
     <button class="px-btn dark" id="pcCtl" title="Choose your buttons">⚙ Controls</button>
   </div>
   <div class="px-panel px-notch pc-card" id="pcCard" hidden></div>
@@ -43,6 +53,8 @@ hud.innerHTML = `
 document.body.appendChild(hud);
 const $ = (s) => hud.querySelector(s);
 $('#pcCtl').onclick = () => openControlsDialog();
+$('#pcLearn').onclick = () => openLearn();
+$('#pcPause').onclick = () => pause(!pub?.pause || !!pub.pause.resumeAt);
 $('#pcFocus').onclick = () => { window.focus(); $('#pcFocus').hidden = true; };
 hud.querySelectorAll('[data-e]').forEach((b) => (b.onclick = async () => {
   b.disabled = true;
@@ -101,7 +113,7 @@ async function attach() {
 socket.on('connect', () => { view.setOnline(true); measure(); attach(); });
 socket.on('disconnect', () => { view.setOnline(false); sendNothing(); });
 socket.on('room:state', (s) => { pub = s; view.render(s); paint(); });
-socket.on('player:private', (p) => { me = p; paint(); });
+socket.on('player:private', (p) => { me = p; paint(); view.repaintPause(); });
 socket.on('fight:frame', (f) => view.frame(f));
 socket.on('room:reaction', ({ playerId, emoji }) => view.reaction(playerId, emoji));
 socket.on('fight:hit', (h) => gamepads.rumble(Math.min(400, 90 + h.damage * 10), h.blocked ? 0.25 : Math.min(1, 0.35 + h.damage / 25), h.blocked ? 0.4 : 0.8));
@@ -122,6 +134,8 @@ const myMatch = () => (me?.match ? pub?.tournament?.matches[me.match.index] : nu
 const gamepads = createGamepads();
 const keyboard = createKeyboard((code, down) => {
   if (down && (code === 'Enter' || code === 'NumpadEnter') && !controlsUi) ready();
+  // Esc pauses or unpauses the fight (Esc in the Learn pages or the Controls dialog closes those instead).
+  if (down && code === 'Escape' && !controlsUi && !isLearnOpen()) pauseKey();
   tick();
 });
 const resolvers = { gamepad: createResolver(), keyboard: createResolver() };
@@ -159,7 +173,11 @@ function tick() {
   const ok = allowed();
   // Start on the gamepad = ready for my match.
   const startDown = pad.has('b9');
-  if (startDown && !startWasDown && !controlsUi && ok.gamepad) ready();
+  // Start = ready for my match, or pause / unpause during a fight (stage 12).
+  if (startDown && !startWasDown && !controlsUi && ok.gamepad) {
+    if (canPauseNow()) pauseKey();
+    else ready();
+  }
   startWasDown = startDown;
 
   const held = { gamepad: ok.gamepad ? pad : EMPTY, keyboard: ok.keyboard ? keyboard.held : EMPTY };
@@ -173,7 +191,7 @@ function tick() {
     controlsUi.tick({ gamepad: pad, keyboard: keyboard.held }, new Set([...rg.held, ...rk.held]));
     return;
   }
-  if (!fighting()) return sendNothing();
+  if (!fighting() || pub?.pause || isLearnOpen()) return sendNothing();
 
   let want = new Map();
   for (const a of rk.held) want.set(a, 'keyboard');
@@ -195,6 +213,26 @@ function tick() {
 }
 // Background tabs get no animation frames: still let go of everything.
 setInterval(() => document.visibilityState === 'hidden' && sendNothing(), 500);
+
+// --- pause (stage 12) ----------------------------------------------------------------------
+/** A live fight this page could pause or unpause (the room's Settings must allow it). */
+function canPauseNow() {
+  if (!attached || !pub?.pauseEnabled || pub.phase !== 'tournament') return false;
+  const t = pub.tournament;
+  const m = t?.matches[t.currentIndex ?? -1];
+  return m?.status === 'fighting' || !!pub.pause;
+}
+async function pause(on) {
+  const res = await emit(socket, 'pad:pause', { on });
+  if (!res.ok) view.toast(res.error);
+}
+/** Start / Esc: pause, or unpause if I'm the one who paused (or stop the 3-2-1). */
+function pauseKey() {
+  if (!canPauseNow()) return;
+  const p = pub.pause;
+  if (!p || p.resumeAt) return pause(true);
+  if (p.byId === me?.playerId) return pause(false);
+}
 
 async function ready() {
   const m = myMatch();
@@ -264,6 +302,8 @@ function paint() {
   $('#pcCard').classList.toggle('pc-side', !!attached && !!pub && ['lobby', 'create', 'survey', 'draft'].includes(pub.phase));
   $('#pcReact').hidden = !attached || pub?.phase !== 'tournament' || live;
   document.body.classList.toggle('pc-fighting', live);
+  $('#pcPause').hidden = !canPauseNow();
+  $('#pcPause').textContent = pub?.pause && !pub.pause.resumeAt ? 'Unpause' : 'Pause';
   paintAbilities();
 }
 setInterval(() => { const d = devText(); if (d !== lastDev) $('#pcDev').innerHTML = lastDev = d; }, 500);

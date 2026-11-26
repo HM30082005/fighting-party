@@ -8,6 +8,7 @@ import {
   MAX_PLAYERS,
   MIN_PLAYERS,
   PLAYER_COLORS,
+  RESUME_COUNTDOWN_MS,
   SURVEY_CATEGORY_LABELS,
   SURVEY_QUESTIONS_PER_PLAYER,
   hostSettingsSchema,
@@ -25,6 +26,9 @@ import {
   type FightView,
   type HitEvent,
   type KitAbility,
+  type KnownAbility,
+  type PauseView,
+  type PausedFighter,
   type MatchView,
   type Phase,
   type PlayerSubmitInput,
@@ -101,6 +105,8 @@ export interface Timings {
   botMatchMs: number;
   /** A player who drops out of the lobby is removed after this long. */
   lobbyDisconnectGraceMs: number;
+  /** Stage 12: the 3-2-1 after an unpause before the fight runs again (default RESUME_COUNTDOWN_MS). */
+  resumeMs?: number;
 }
 
 export const DEFAULT_TIMINGS: Timings = {
@@ -231,6 +237,15 @@ export class Room {
   spice: SpiceLevel = DEFAULT_SPICE;
   /** Advanced room settings (stage 11): which PC controls the PC play page may use. */
   controls: RoomControls = { ...DEFAULT_CONTROLS };
+  /** Settings (stage 12): "Too fast for you buddy? (Enable Pause)". Off until the host switches it on. */
+  pauseEnabled = false;
+  /**
+   * Stage 12: the live fight is paused. by = the player who paused (null = the host), at = when.
+   * resumeAt is set during the 3-2-1 after an unpause. The fight's clock (fightT0) and the round's
+   * deadline are moved on by the paused time when it runs again, so nothing counts down meanwhile.
+   */
+  private paused: { by: string | null; at: number; resumeAt: number | null; deadlineLeft: number | null } | null = null;
+  private resumeTimer: NodeJS.Timeout | null = null;
   /** PC play pages (stage 11): player → the socket of their /pc page (one per player, newest wins). */
   private pads = new Map<string, string>();
   /** Player → the socket their last fight input came from (the phone or the PC play page), to measure lag there. */
@@ -487,6 +502,7 @@ export class Room {
   close(): void {
     this.clearTimer();
     this.stopFightLoop();
+    this.dropPause();
     this.closed = true;
   }
 
@@ -495,7 +511,7 @@ export class Room {
     this.assertOpen();
     const parsed = hostSettingsSchema.safeParse(raw);
     if (!parsed.success) throw new GameError('Unknown setting.');
-    const { spice, gamepad, keyboard } = parsed.data;
+    const { spice, gamepad, keyboard, pause } = parsed.data;
     if (spice !== undefined && spice !== this.spice && this.phase !== 'lobby') throw new GameError('The roast level can only be changed in the lobby.');
     if (spice !== undefined) this.spice = spice;
     // Advanced room settings work any time: a control switched off mid-fight lets go of what it held.
@@ -505,7 +521,130 @@ export class Room {
       const turnedOff = (before.gamepad && !this.controls.gamepad) || (before.keyboard && !this.controls.keyboard);
       if (turnedOff && this.fight) for (const id of this.pads.keys()) this.fight.side(id) && this.fight.releaseAll(id);
     }
+    if (pause !== undefined) {
+      this.pauseEnabled = pause;
+      // Switched off while a fight is paused: it goes on (after the 3-2-1).
+      if (!pause && this.paused && this.paused.resumeAt === null) this.startResume();
+    }
     this.touch();
+  }
+
+  // -------------------------------------------------------------------------
+  // Stage 12: pause
+  // -------------------------------------------------------------------------
+
+  get isPaused(): boolean {
+    return this.paused !== null;
+  }
+
+  /** Can the live fight be paused right now? (Not during the KO slow motion: it's over anyway.) */
+  private pausable(): boolean {
+    const m = this.current();
+    return this.phase === 'tournament' && !!this.fight && m?.status === 'fighting' && !this.fight.over && !this.fight.decided;
+  }
+
+  /**
+   * Pause (on) or unpause (off) the live fight. by = a player id, or null for the host.
+   * Any player may pause when the room allows it; only the one who paused or the host unpauses.
+   * Pausing again during the 3-2-1 stops the countdown.
+   */
+  setPause(by: string | null, on: boolean): void {
+    this.assertOpen();
+    if (by !== null && !this.players.has(by)) throw new GameError('You are not in this room.');
+    if (on) {
+      if (!this.pauseEnabled) throw new GameError('Pausing is off in this room. The host can switch it on in Settings.');
+      if (this.paused) {
+        if (this.paused.resumeAt === null) return;
+        // Stopped the 3-2-1: paused again, by whoever pressed it now.
+        this.clearResumeTimer();
+        this.paused.resumeAt = null;
+        this.paused.by = by;
+        this.touch();
+        return;
+      }
+      if (!this.pausable()) throw new GameError('There is no fight to pause right now.');
+      this.stopFightLoop();
+      // Everyone lets go: nothing stays held through the pause.
+      this.paused = { by, at: Date.now(), resumeAt: null, deadlineLeft: this.deadline === null ? null : Math.max(0, this.deadline - Date.now()) };
+      const f = this.fight!;
+      f.releaseAll(f.a.id);
+      f.releaseAll(f.b.id);
+      this.deadline = null;
+      this.touch();
+      return;
+    }
+    if (!this.paused) return;
+    if (this.paused.resumeAt !== null) return;
+    if (by !== null && by !== this.paused.by) {
+      const who = this.paused.by === null ? 'the host' : (this.players.get(this.paused.by)?.name ?? 'whoever paused');
+      throw new GameError(`Only ${who} or the host can unpause.`);
+    }
+    this.startResume();
+  }
+
+  /** The 3-2-1 after an unpause, then the fight runs again. */
+  private startResume(): void {
+    if (!this.paused) return;
+    const ms = this.opts.timings.resumeMs ?? RESUME_COUNTDOWN_MS;
+    this.paused.resumeAt = Date.now() + ms;
+    this.clearResumeTimer();
+    if (ms <= 0) return this.resumeNow();
+    this.resumeTimer = setTimeout(() => this.resumeNow(), ms);
+    this.resumeTimer.unref?.();
+    this.touch();
+  }
+
+  private resumeNow(): void {
+    this.clearResumeTimer();
+    const p = this.paused;
+    if (!p || this.closed) return;
+    this.paused = null;
+    if (!this.fight) return this.touch();
+    const now = Date.now();
+    const gap = now - p.at;
+    // The fight's clock skips the paused time: cooldowns, statuses and the round clock carry on where they were.
+    this.fightT0 += gap;
+    this.deadline = p.deadlineLeft === null ? null : now + p.deadlineLeft;
+    this.lastFrameTick = -1;
+    this.stopFightLoop();
+    this.fightLoop = setInterval(() => this.runFight(), LOOP_MS);
+    this.fightLoop.unref?.();
+    this.touch();
+    this.runFight();
+  }
+
+  private clearResumeTimer(): void {
+    if (this.resumeTimer) clearTimeout(this.resumeTimer);
+    this.resumeTimer = null;
+  }
+
+  /** The fight ended (or the game moved on) while paused: forget the pause. */
+  private dropPause(): void {
+    this.clearResumeTimer();
+    this.paused = null;
+  }
+
+  /** What the pause screens show: everyone's abilities as far as they're known. */
+  private pauseView(): PauseView | null {
+    const p = this.paused;
+    if (!p) return null;
+    const m = this.current();
+    const fighting = new Set(m ? [m.a, m.b] : []);
+    const ids = [...this.players.values()].sort((a, b) => a.joinedAt - b.joinedAt).map((x) => x.id);
+    ids.sort((a, b) => Number(fighting.has(b)) - Number(fighting.has(a)));
+    const fighters: PausedFighter[] = ids.map((id) => {
+      const picks = this.draftPicks.get(id) ?? [];
+      const cards = this.draftCards.get(id) ?? [];
+      const used = this.abilityUsed.get(id) ?? [];
+      const known: KnownAbility[] = [];
+      picks.forEach((i, slot) => {
+        const c = cards[i];
+        if (!c || !used[slot]) return;
+        known.push({ name: c.name, type: c.type, activation: c.activation ?? 'tap', cooldown: c.cooldown, description: c.description, icon: c.icon ?? null });
+      });
+      return { playerId: id, fighting: fighting.has(id), known, hidden: Math.max(0, picks.length - known.length) };
+    });
+    return { byId: p.by, at: p.at, resumeAt: p.resumeAt, fighters };
   }
 
   get isClosed(): boolean {
@@ -928,7 +1067,7 @@ export class Room {
    */
   input(playerId: string, button: FightButton, down: boolean, stamp?: number, now = Date.now()): void {
     if (this.closed || this.phase !== 'tournament' || !this.fight) return;
-    if (this.current()?.status !== 'fighting') return;
+    if (this.current()?.status !== 'fighting' || this.paused) return;
     const me = this.fight.side(playerId);
     if (!me) return;
     const foe = this.fight.foe(me);
@@ -1368,7 +1507,7 @@ export class Room {
   /** Catch the simulation up with the clock, then send a frame if one is due. */
   private runFight(now = Date.now()): void {
     const f = this.fight;
-    if (!f || this.closed) return;
+    if (!f || this.closed || this.paused) return;
     const target = Math.floor((now - this.fightT0) / TICK_MS);
     let changed = false;
     const wasDecided = f.decided;
@@ -1462,6 +1601,7 @@ export class Room {
     const m = this.current()!;
     const f = this.fight;
     this.stopFightLoop();
+    this.dropPause();
     const hpA = f?.a.hp ?? 100;
     const hpB = f?.b.hp ?? 100;
     const aWins = hpA === hpB ? this.opts.random() < 0.5 : hpA > hpB;
@@ -1586,6 +1726,7 @@ export class Room {
     this.matches = [];
     this.currentMatch = null;
     this.stopFightLoop();
+    this.dropPause();
     this.fight = null;
     this.brains = [];
     this.abilityUsed.clear();
@@ -1691,6 +1832,8 @@ export class Room {
       tournament,
       spice: this.spice,
       controls: { ...this.controls },
+      pauseEnabled: this.pauseEnabled,
+      pause: this.pauseView(),
       surveyStatus: this.phase === 'survey' ? (this.surveyWriting ? 'writing' : 'answering') : null,
       draftStatus: this.phase === 'draft' ? (this.draftWriting ? 'writing' : 'picking') : null,
       kitsReady: this.phase === 'draft' ? [...this.draftCards.keys()] : [],

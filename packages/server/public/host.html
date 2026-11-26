@@ -73,10 +73,10 @@
         // The roast level the host picked last time.
         const spice = localStorage.getItem('fp-spice');
         if (spice) call('host:settings', { spice });
-        // And the advanced room settings (which PC controls are allowed).
+        // And the room Settings (which PC controls are allowed, and pausing).
         try {
           const c = JSON.parse(localStorage.getItem('fp-controls') || 'null');
-          if (c && typeof c === 'object') call('host:settings', { gamepad: c.gamepad !== false, keyboard: c.keyboard !== false });
+          if (c && typeof c === 'object') call('host:settings', { gamepad: c.gamepad !== false, keyboard: c.keyboard !== false, pause: c.pause === true });
         } catch { /* nothing saved */ }
       },
       async onControls(change) {
@@ -91,6 +91,7 @@
         try { localStorage.setItem('fp-spice', spice); } catch { /* private mode */ }
         call('host:settings', { spice });
       },
+      onPause: (on) => call('host:pause', { on }),
       onStart: () => call('host:start'),
       onSkip: () => call('host:skip'),
       onRestart: () => { view.newSplash(); call('host:restart'); },

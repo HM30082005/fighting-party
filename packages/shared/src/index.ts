@@ -10,6 +10,7 @@ import type { Activation, CastCallout, ArenaFx, EntityFrame, FighterExtras, Phon
 export * from './look.ts';
 export * from './abilities.ts';
 export * from './presets.ts';
+export * from './learn.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -197,15 +198,17 @@ export const surveySubmissionSchema = z.object({
 });
 
 /**
- * Host settings. The roast level can only change in the lobby; the advanced room settings
- * (which PC controls are allowed) can change any time. Send only what changes.
+ * Host settings. The roast level can only change in the lobby; the room Settings
+ * (PC controls, pause) can change any time. Send only what changes.
  */
 export const hostSettingsSchema = z.object({
   spice: z.enum(SPICE_LEVELS).optional(),
-  /** Advanced room settings (stage 11): PC players may play with a gamepad on the PC play page. */
+  /** Settings (stage 11): PC players may play with a gamepad on the PC play page. */
   gamepad: z.boolean().optional(),
-  /** Advanced room settings (stage 11): PC players may play with the keyboard. */
+  /** Settings (stage 11): PC players may play with the keyboard. */
   keyboard: z.boolean().optional(),
+  /** Settings (stage 12): "Too fast for you buddy? (Enable Pause)". Anyone may pause a live fight. */
+  pause: z.boolean().optional(),
 });
 export type HostSettingsInput = z.input<typeof hostSettingsSchema>;
 
@@ -215,6 +218,13 @@ export interface RoomControls {
   keyboard: boolean;
 }
 export const DEFAULT_CONTROLS: RoomControls = { gamepad: true, keyboard: true };
+
+/** Stage 12: pause (on = true) or unpause (on = false) the live fight. */
+export const pauseSchema = z.object({ on: z.boolean() });
+export type PauseInput = z.input<typeof pauseSchema>;
+
+/** Stage 12: after an unpause the fight waits this long (3-2-1) before it runs again. */
+export const RESUME_COUNTDOWN_MS = 3000;
 
 /** Stage 11: the PC play page (/pc) attaches to a player who joined in this browser. */
 export const padAttachSchema = z.object({ roomCode, sessionToken: token });
@@ -349,8 +359,12 @@ export interface RoomState {
   tournament: TournamentView | null;
   /** How spicy the roast survey gets (host's lobby setting). */
   spice: SpiceLevel;
-  /** Advanced room settings: which PC controls are allowed on the PC play page (stage 11). */
+  /** Settings: which PC controls are allowed on the PC play page (stage 11). */
   controls: RoomControls;
+  /** Settings: "Too fast for you buddy? (Enable Pause)" (stage 12). */
+  pauseEnabled: boolean;
+  /** The live fight is paused (stage 12), else null. */
+  pause: PauseView | null;
   /** Round 2 only: 'writing' while the AI still writes questions for someone, then 'answering'. */
   surveyStatus: 'writing' | 'answering' | null;
   /** Round 3 only: 'writing' while the AI still makes someone's abilities, then 'picking'. */
@@ -359,6 +373,38 @@ export interface RoomState {
   kitsReady: string[];
   /** Bumped whenever ability art changes: screens then fetch /api/rooms/CODE/art. */
   artVersion: number;
+}
+
+/** Stage 12: a paused fight, as every screen sees it. */
+export interface PauseView {
+  /** Who paused: a player id, or null for the host. */
+  byId: string | null;
+  /** Server epoch ms when it was paused (screens freeze their clocks and cooldowns here). */
+  at: number;
+  /** Server epoch ms when the fight runs again (the 3-2-1 after an unpause), else null. */
+  resumeAt: number | null;
+  /** Everyone's abilities as far as they are known, the two fighters first. */
+  fighters: PausedFighter[];
+}
+
+/** One player's abilities on the pause screen: only those already used show what they do. */
+export interface PausedFighter {
+  playerId: string;
+  /** Fighting in the paused match. */
+  fighting: boolean;
+  /** Abilities used at least once this game (the full description is known for these). */
+  known: KnownAbility[];
+  /** How many of their 3 abilities nobody has seen yet. */
+  hidden: number;
+}
+
+export interface KnownAbility {
+  name: string;
+  type: string;
+  activation: Activation;
+  cooldown: number;
+  description: string;
+  icon: string[] | null;
 }
 
 export interface StubCard {
@@ -591,6 +637,8 @@ export interface ClientToServerEvents {
   'host:close': (ack: Ack) => void;
   'host:settings': (input: HostSettingsInput, ack: Ack) => void;
   'host:addBot': (input: HostAddBotInput, ack: Ack<{ playerId: string }>) => void;
+  /** Stage 12: pause or unpause the live fight from the big screen. */
+  'host:pause': (input: PauseInput, ack: Ack) => void;
 
   'viewer:watch': (input: ViewerWatchInput, ack: Ack) => void;
 
@@ -601,6 +649,8 @@ export interface ClientToServerEvents {
   'pad:releaseAll': () => void;
   /** Ready for my match (Start / Enter / the Ready button on the PC play page). */
   'pad:ready': (ack: Ack) => void;
+  /** Stage 12: pause / unpause from the PC play page (Start, Esc or the button). */
+  'pad:pause': (input: PauseInput, ack: Ack) => void;
 
   'player:join': (input: PlayerJoinInput, ack: Ack<PlayerJoined>) => void;
   'player:resume': (input: PlayerResumeInput, ack: Ack<PlayerJoined>) => void;
@@ -612,6 +662,8 @@ export interface ClientToServerEvents {
   /** Release everything (app went to the background, finger lost). */
   'player:releaseAll': () => void;
   'player:react': (input: { emoji: string }, ack: Ack) => void;
+  /** Stage 12: pause / unpause the live fight (when the host's Settings allow pausing). */
+  'player:pause': (input: PauseInput, ack: Ack) => void;
   /** The host's saved fighters, for "Load saved fighter" in round 1. */
   'player:presets': (ack: Ack<{ presets: PresetSummary[] }>) => void;
   /** Results: save my fighter to the host's library; the answer carries the file for "Export file". */

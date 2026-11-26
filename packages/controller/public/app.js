@@ -3,6 +3,8 @@ import { getMoveMode, glyphFor, mountGamepad, setMoveMode } from './gamepad.js';
 import * as haptics from './haptics.js';
 import { paintLook } from '/theme/fighter.js';
 import { gridDataUrl } from '/theme/pixel-art.js';
+import { openLearn } from '/learn/learn.js';
+import { pauseHtml, tickPause, wirePause } from '/learn/pause.js';
 
 const REACTIONS = ['🔥', '😂', '😱', '💀', '👏', '🍿'];
 const ROUND_LABEL = { lobby: 'Lobby', create: 'Round 1 · Create', survey: 'Round 2 · Roast survey', draft: 'Round 3 · Blind draft', tournament: 'Round 4 · Tournament', results: 'Results' };
@@ -208,7 +210,65 @@ function render() {
   screen.update?.();
   paintHeader();
   tickTimer();
+  paintPause();
 }
+
+// ---------------------------------------------------------------------------
+// Stage 12: Learn (every screen) and pause
+// ---------------------------------------------------------------------------
+
+const learnFab = document.createElement('button');
+learnFab.id = 'learnFab';
+learnFab.type = 'button';
+learnFab.textContent = '📖 Learn';
+learnFab.setAttribute('aria-label', 'Learn: every effect in the game and how they interact');
+learnFab.onclick = () => openLearn();
+document.body.appendChild(learnFab);
+
+/** A fight is on right now (anyone's). */
+function liveFight() {
+  const t = pub?.tournament;
+  const m = t?.matches[t.currentIndex ?? -1];
+  return pub?.phase === 'tournament' && m?.status === 'fighting';
+}
+/** Can this phone pause now? (Pausing again during the 3-2-1 counts too.) */
+const canPause = () => !!(joined && pub?.pauseEnabled && liveFight() && (!pub.pause || pub.pause.resumeAt));
+
+async function setPause(on) {
+  const res = await emit('player:pause', { on });
+  if (!res.ok) showError(res);
+  return res;
+}
+
+/** The server's clock, frozen while the fight is paused (cooldown rings stand still). */
+const fightClock = () => (pub?.pause ? pub.pause.at : serverNow());
+
+let pauseEl = null;
+let pauseKey = '';
+function paintPause() {
+  const p = joined && liveFight() ? pub?.pause : null;
+  if (!p) {
+    pauseEl?.remove();
+    pauseEl = null;
+    pauseKey = '';
+    return;
+  }
+  // On the fight screen it sits inside the gamepad, so it turns with it when the phone is held sideways.
+  const parent = document.getElementById('pad') ?? document.body;
+  const key = JSON.stringify([p, me?.kit, pub.players.map((x) => [x.id, x.name, x.color]), parent.id]);
+  if (pauseEl && pauseEl.parentElement === parent && key === pauseKey) return;
+  pauseKey = key;
+  if (!pauseEl || pauseEl.parentElement !== parent) {
+    pauseEl?.remove();
+    pauseEl = document.createElement('div');
+    parent.appendChild(pauseEl);
+  }
+  pauseEl.className = `pz ${parent === document.body ? '' : 'pz-inside'}`;
+  pauseEl.innerHTML = pauseHtml(pub, { meId: me?.playerId ?? null, kit: me?.kit ?? null });
+  wirePause(pauseEl, { onPause: (on) => setPause(on), learnParent: parent === document.body ? undefined : parent });
+  tickPause(pauseEl, serverNow());
+}
+setInterval(() => pauseEl && tickPause(pauseEl, serverNow()), 200);
 
 /** Portrait layout with the shared header. Returns nothing; screens fill #body. */
 function portrait(bodyHtml) {
@@ -743,8 +803,9 @@ function fightScreen() {
   const pad = mountGamepad(app, {
     send: (button, down) => socket.connected && socket.emit('player:input', { button, down, t: Math.round(serverNow()) }),
     releaseAll: () => socket.connected && socket.emit('player:releaseAll'),
-    serverNow,
-    keysAllowed: () => pub?.controls?.keyboard !== false,
+    serverNow: fightClock,
+    keysAllowed: () => pub?.controls?.keyboard !== false && !pub?.pause,
+    onPause: () => canPause() && setPause(true),
   });
   return {
     timer: pad.setTimer,
@@ -754,6 +815,8 @@ function fightScreen() {
       let ko = null;
       if (m?.status === 'done') ko = m.winnerId === me.playerId ? '🏆 You win!' : '💥 K.O.';
       pad.update({
+        canPause: canPause(),
+        paused: !!pub.pause,
         meName: me.name,
         foeName: nameOf(me.match?.opponentId),
         fight: me.fight,
@@ -782,6 +845,7 @@ function betweenScreen() {
   portrait(`
     ${pcPanel()}
     <div class="panel" id="now"></div>
+    <button class="wide secondary" id="pauseBtn" hidden>Pause the fight</button>
     <div class="panel"><h3>Send a reaction</h3><div class="reactions">${REACTIONS.map((e) => `<button data-e="${e}">${e}</button>`).join('')}</div></div>
     <div id="next"></div>
     <div id="kit"></div>
@@ -793,6 +857,7 @@ function betweenScreen() {
     showError(await emit('player:react', { emoji: b.dataset.e }));
   }));
   bindPcPanel();
+  $('#pauseBtn').onclick = () => canPause() && setPause(true);
   let lastKit = '';
   let lastStandings = '';
   return {
@@ -805,6 +870,7 @@ function betweenScreen() {
         $('#now').innerHTML = `<div class="round">Fight ${m.index + 1} of ${t.matches.length} · ${m.status === 'waiting' ? 'getting ready' : m.status === 'fighting' ? 'FIGHTING' : `${esc(nameOf(m.winnerId))} wins!`}</div>
           <div class="vs" style="margin-top:8px">${bar(m.a, hp?.a)}<b>VS</b>${bar(m.b, hp?.b)}</div>`;
       }
+      $('#pauseBtn').hidden = !canPause();
       const n = me.nextMatch;
       $('#next').innerHTML = n
         ? `<div class="panel center"><b>${n.fightsUntil <= 1 ? "You're up next" : `You fight in ${n.fightsUntil} matches`}</b> against <b style="color:${esc(colorOf(n.opponentId))}">${esc(nameOf(n.opponentId))}</b></div>`

@@ -1,12 +1,14 @@
 // Big screen (stage 3): everything the host's laptop shows and streams.
 // Pure rendering: host.html wires it to the server, host-demo.js feeds it made-up rooms.
-import { esc, secondsLeft, noteServerTime } from '/common.js';
+import { esc, secondsLeft, noteServerTime, serverTime } from '/common.js';
 import { startArena } from '/theme/arena.js';
 import { paintFigure } from '/theme/sprites.js';
 import { paintLook } from '/theme/fighter.js';
 import { createFightView } from '/fight-view.js';
 import { loadAbilityArt } from '/fight-effects.js';
 import { gridDataUrl } from '/theme/pixel-art.js';
+import { openLearn } from '/learn/learn.js';
+import { pauseHtml, wirePause, tickPause } from '/learn/pause.js';
 
 const STAGE_W = 1600;
 const STAGE_H = 900;
@@ -31,6 +33,7 @@ const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'P
 
 /**
  * handlers.watch = true makes it the spectator page (/watch): same screens, no host controls.
+ * handlers.pauseFor() (PC play page) = { meId, kit } for the pause screen; handlers.onPause(on) pauses / unpauses.
  */
 export function createHostView(root, handlers = {}) {
   const watching = !!handlers.watch;
@@ -40,14 +43,17 @@ export function createHostView(root, handlers = {}) {
       <div id="screen"></div>
       <div id="reactions" aria-live="polite"></div>
       <div id="hostbar">
-        <span class="hint">Host buttons hide when the mouse stops. Press H to show or hide.</span>
+        <span class="hint">Host buttons hide when the mouse stops. Press H to show or hide, P to pause.</span>
         <button class="px-btn dark" id="libBtn" title="See and delete saved fighters (opens a new tab)">Saved fighters</button>
-        <button class="px-btn dark" id="advBarBtn" title="What players may use to play in this room">Room settings</button>
+        <button class="px-btn dark" id="learnBtn" title="Every effect in the game and how they interact">Learn</button>
+        <button class="px-btn dark" id="pauseBarBtn" title="Pause the fight (P)">Pause</button>
+        <button class="px-btn dark" id="advBarBtn" title="PC controls and pausing for this room">Settings</button>
         <button class="px-btn dark" id="skipBtn">Skip</button>
         <button class="px-btn dark" id="restartBtn">New game</button>
         <button class="px-btn red" id="closeBtn">Close room</button>
       </div>
       <div id="advPanel" hidden></div>
+      <div id="pausePanel" class="pz pz-inside pz-stage" hidden></div>
       <div id="toast" hidden></div>
       <div id="offline" hidden><div class="px-panel px-notch"><div class="px-label">Connection lost</div><div class="big">Reconnecting…</div></div></div>
     </div>`;
@@ -79,6 +85,10 @@ export function createHostView(root, handlers = {}) {
   };
   addEventListener('mousemove', showBar);
   addEventListener('keydown', (e) => {
+    // P pauses / unpauses the fight from the big screen (when the room's Settings allow pausing).
+    if ((e.key === 'p' || e.key === 'P') && !watching && state?.pauseEnabled && (liveMatch() || state.pause) && !e.target.closest?.('input, textarea')) {
+      handlers.onPause?.(!state.pause || !!state.pause.resumeAt);
+    }
     if (e.key === 'h' || e.key === 'H') {
       pinned = bar.classList.contains('show') ? false : true;
       bar.classList.toggle('show', pinned);
@@ -90,19 +100,24 @@ export function createHostView(root, handlers = {}) {
   // The saved-fighter library opens in its own tab so the room keeps running here.
   $('#libBtn').onclick = () => window.open('/fighters', '_blank');
 
-  // Advanced room settings (stage 11): which PC controls the PC play page (/pc) may use. Any time.
+  $('#learnBtn').onclick = () => openLearn();
+  $('#pauseBarBtn').onclick = () => handlers.onPause?.(!state?.pause || !!state.pause.resumeAt);
+
+  // Settings (stage 11, 12): which PC controls the PC play page (/pc) may use, and pausing. Any time.
   const ADV = [
     ['gamepad', '🎮 Gamepad control', 'PC players can fight with a gamepad (Xbox, PlayStation, Switch Pro...) on the PC play page.'],
     ['keyboard', '⌨ Keyboard control', 'PC players can fight with the keyboard on the PC play page (and on the game page).'],
+    ['pause', '⏸ Too fast for you buddy? (Enable Pause)', 'Anyone can pause a fight from their phone or the PC play page. Whoever paused, or the host, unpauses. The pause screen shows the abilities seen so far and the Learn pages.'],
   ];
+  const settingsNow = () => ({ ...(state?.controls ?? { gamepad: true, keyboard: true }), pause: !!state?.pauseEnabled });
   let advOpen = false;
   function paintAdv() {
     const el = $('#advPanel');
     el.hidden = !advOpen || !state;
     if (el.hidden) return;
-    const c = state.controls ?? { gamepad: true, keyboard: true };
+    const c = settingsNow();
     el.innerHTML = `<div class="px-panel px-notch adv">
-      <div class="adv-head"><h2 class="px-title">Advanced room settings</h2><button class="px-btn dark" id="advClose">Done</button></div>
+      <div class="adv-head"><h2 class="px-title">Settings</h2><button class="px-btn dark" id="advClose">Done</button></div>
       <p class="adv-text">What players may use to play in this room. Off means it's ignored. Phones always work.
         Players on a computer get pointed to the <b>PC play page</b> once the abilities are picked: it shows the fights and takes their controls.</p>
       ${ADV.map(([k, label, tip]) => `<button class="adv-row ${c[k] ? 'on' : ''}" data-adv="${k}" aria-pressed="${c[k] ? 'true' : 'false'}">
@@ -215,7 +230,7 @@ export function createHostView(root, handlers = {}) {
   function controlsLine(s) {
     const c = s.controls ?? { gamepad: true, keyboard: true };
     const on = [c.gamepad && '🎮 gamepad', c.keyboard && '⌨ keyboard'].filter(Boolean);
-    return `<div class="pc-hint">On a computer? ${on.length ? `Play with ${on.join(' or ')}` : 'PC controls are off'}${watching ? '' : ' · <button class="link" id="advBtn">Advanced settings</button>'}</div>`;
+    return `<div class="pc-hint">On a computer? ${on.length ? `Play with ${on.join(' or ')}` : 'PC controls are off'}${s.pauseEnabled ? ' · ⏸ Pause on' : ''}${watching ? '' : ' · <button class="link" id="advBtn">Settings</button>'}</div>`;
   }
 
   function lobbyScreen() {
@@ -486,7 +501,10 @@ export function createHostView(root, handlers = {}) {
     $('#closeBtn').hidden = !state;
     $('#libBtn').hidden = !state || state.phase !== 'lobby' || !handlers.aiStatus;
     $('#advBarBtn').hidden = !state || watching;
+    $('#pauseBarBtn').hidden = !state || watching || !state.pauseEnabled || !(liveMatch() || state.pause);
+    $('#pauseBarBtn').textContent = state?.pause && !state.pause.resumeAt ? 'Unpause' : 'Pause';
     paintAdv();
+    paintPause();
     if (key === screenKey) return;
     screenKey = key;
     const phase = state?.phase ?? 'start';
@@ -512,6 +530,24 @@ export function createHostView(root, handlers = {}) {
     paintFigures();
     tickTimer();
   }
+
+  // Stage 12: the pause screen over the fight.
+  let pauseKey = '';
+  function paintPause() {
+    const el = $('#pausePanel');
+    const p = state?.pause && liveMatch() ? state.pause : null;
+    const opts = handlers.pauseFor ? handlers.pauseFor() : { host: !watching };
+    const key = p ? JSON.stringify([p, opts, state.players.map((x) => [x.id, x.name, x.color])]) : '';
+    if (key === pauseKey) return;
+    pauseKey = key;
+    el.hidden = !p;
+    el.innerHTML = p ? pauseHtml(state, opts) : '';
+    if (p) {
+      wirePause(el, { onPause: (on) => handlers.onPause?.(on) });
+      tickPause(el, serverTime());
+    }
+  }
+  setInterval(() => { if (!$('#pausePanel').hidden) tickPause($('#pausePanel'), serverTime()); }, 200);
 
   let fight = null;
   let pendingFrame = null;
@@ -553,6 +589,8 @@ export function createHostView(root, handlers = {}) {
     toast,
     startError,
     setOnline(on) { $('#offline').hidden = on; },
+    /** The PC play page's own player changed (their kit): redraw the pause screen. */
+    repaintPause: paintPause,
     newSplash() { splash = SPLASHES[Math.floor(Math.random() * SPLASHES.length)]; },
   };
 }

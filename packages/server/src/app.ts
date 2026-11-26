@@ -15,6 +15,8 @@ import {
   hostResumeSchema,
   padAttachSchema,
   padInputSchema,
+  pauseSchema,
+  buildLearnBook,
   playerJoinSchema,
   playerResumeSchema,
   viewerWatchSchema,
@@ -185,6 +187,9 @@ export async function createGameServer(options: GameServerOptions = {}) {
   });
   /** All-time ability results (stage 10): how often each ability was used and won. */
   app.get('/api/stats/abilities', () => ({ ok: true, abilities: storage.abilityStats(100) }));
+  /** Stage 12: the Learn pages (every effect and how effects interact), for phones, PCs and the big screen. */
+  const learnBook = buildLearnBook();
+  app.get('/api/learn', (_req, reply) => reply.header('cache-control', 'no-cache').send({ ok: true, book: learnBook }));
   app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
   app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
     const room = manager.get(req.params.code);
@@ -315,6 +320,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
     socket.on('host:skip', handle(() => void requireHost(socket).skip()));
     socket.on('host:restart', handle(() => void requireHost(socket).restart()));
     socket.on('host:settings', handle((input: unknown) => void requireHost(socket).setSettings(input as HostSettingsInput)));
+    socket.on('host:pause', handle((input: unknown) => void requireHost(socket).setPause(null, parse(pauseSchema, input).on)));
     socket.on(
       'host:addBot',
       handle((input: unknown) => {
@@ -504,6 +510,15 @@ export async function createGameServer(options: GameServerOptions = {}) {
         room.submit(socket.data.playerId, { phase: 'tournament', data: { ready: true } });
       }),
     );
+
+    // Stage 12: pause / unpause the live fight, from a phone or the PC play page.
+    const pauseHandler = handle((input: unknown) => {
+      const room = requireRoom(socket);
+      if ((socket.data.role !== 'player' && socket.data.role !== 'pad') || !socket.data.playerId) throw new GameError('Join the room first.');
+      room.setPause(socket.data.playerId, parse(pauseSchema, input).on);
+    });
+    socket.on('player:pause', pauseHandler);
+    socket.on('pad:pause', pauseHandler);
 
     const allowReaction = rateLimiter(2, 4);
     socket.on(
