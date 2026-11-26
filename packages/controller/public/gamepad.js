@@ -14,6 +14,53 @@ const STATUS_ICONS = {
 const HOW = { charge: 'Hold to charge, let go to fire.', toggle: 'Tap to switch on, tap again to switch off.', channel: 'Hold to keep it going.', passive: 'Passive: works by itself, no button.', ultimate: 'Ultimate: once per fight.' };
 export const glyphFor = (type) => TYPE_GLYPH[String(type).toLowerCase().replace(/[^a-z]/g, '')] ?? '✨';
 
+// --- movement style: the classic D-pad or a floating joystick. Remembered per phone. ---
+const MOVE_KEY = 'fp-move';
+/** @returns {'dpad' | 'stick'} */
+export function getMoveMode() {
+  try { return localStorage.getItem(MOVE_KEY) === 'stick' ? 'stick' : 'dpad'; } catch { return 'dpad'; }
+}
+/** @param {'dpad' | 'stick'} mode */
+export function setMoveMode(mode) {
+  try { localStorage.setItem(MOVE_KEY, mode === 'stick' ? 'stick' : 'dpad'); } catch { /* private mode */ }
+}
+
+// Joystick art: chunky pixel circles drawn once into tiny canvases and scaled up crisp.
+function pixelDisc(size, paint) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const r = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const col = paint(Math.hypot(x + 0.5 - r, y + 0.5 - r), x, y, r);
+      if (col) { g.fillStyle = col; g.fillRect(x, y, 1, 1); }
+    }
+  }
+  return c.toDataURL();
+}
+let stickArt = null;
+function getStickArt() {
+  if (stickArt) return stickArt;
+  const base = pixelDisc(30, (d, x, y, r) => {
+    if (d > r) return null;
+    if (d > r - 1.4) return '#1e1020';
+    if (d > r - 3.4) return x + y < r * 1.6 ? '#7a4a72' : x + y > r * 2.5 ? '#3a1f38' : '#5a2e52';
+    if (d > r - 4.4) return '#1e1020';
+    if (Math.abs(d - r * 0.42) < 0.6) return 'rgba(90, 46, 82, 0.9)'; // inner "neutral" ring
+    return (x + y) % 2 ? 'rgba(30, 16, 32, 0.62)' : 'rgba(42, 22, 48, 0.62)';
+  });
+  const thumb = (lo, mid, hi) => pixelDisc(14, (d, x, y, r) => {
+    if (d > r) return null;
+    if (d > r - 1.2) return '#1e1020';
+    if (x + y < r * 0.95 && d < r - 2) return hi;
+    if (x + y > r * 2.5) return lo;
+    return mid;
+  });
+  stickArt = { base, thumb: thumb('#8a5a34', '#d9a66a', '#f6d39a'), thumbOn: thumb('#c8472a', '#ffd25a', '#fff3b0') };
+  return stickArt;
+}
+
 /**
  * @param {HTMLElement} root
  * @param {{ send: (button: string, down: boolean) => void, releaseAll: () => void, serverNow: () => number }} io
@@ -23,13 +70,19 @@ export function mountGamepad(root, io) {
     <div class="pad" id="pad">
       <div class="pad-top">
         <div class="mine"><div class="spread"><span id="gpMe"></span><span id="gpMeHp"></span></div><div class="hpbar"><div id="gpMeBar"></div></div></div>
-        <div class="timer" id="gpTimer"></div>
+        <div class="mid"><div class="timer" id="gpTimer"></div><button class="move-toggle" id="gpMove" type="button"></button></div>
         <div class="foe"><div class="spread"><span id="gpFoeHp"></span><span id="gpFoe"></span></div><div class="hpbar"><div id="gpFoeBar"></div></div></div>
       </div>
       <div class="pad-body">
         <div class="dpad" id="dpad">
           <div class="arrow up">▲</div><div class="arrow down">▼</div><div class="arrow left">◀</div><div class="arrow right">▶</div>
           <div class="nub"></div>
+        </div>
+        <div class="stick-zone" id="stickZone"></div>
+        <div class="stick" id="stick">
+          <div class="stick-base"></div>
+          <i class="sa up">▲</i><i class="sa down">▼</i><i class="sa left">◀</i><i class="sa right">▶</i>
+          <div class="stick-thumb"></div>
         </div>
         <div class="status-strip" id="gpStatus"></div>
         <div class="actions">
@@ -71,15 +124,18 @@ export function mountGamepad(root, io) {
   };
 
   function paint() {
-    pad.querySelectorAll('.arrow').forEach((el) => el.classList.toggle('on', held.has(el.classList[1])));
+    pad.querySelectorAll('.arrow, .sa').forEach((el) => el.classList.toggle('on', held.has(el.classList[1])));
+    stick.classList.toggle('pushed', DIRS.some((d) => held.has(d)));
     pad.querySelectorAll('[data-b]').forEach((el) => {
       if (!el.dataset.b.startsWith('ab')) el.classList.toggle('on', held.has(el.dataset.b));
     });
   }
 
   // --- rotation: lay the pad out landscape whatever the phone does ---
-  const rotate = () => pad.classList.toggle('rotated', innerHeight > innerWidth);
-  rotate();
+  const rotate = () => {
+    pad.classList.toggle('rotated', innerHeight > innerWidth);
+    if (stickPointer === null) requestAnimationFrame(restStick);
+  };
   addEventListener('resize', rotate);
 
   // --- D-pad: one finger, direction from the vector to the centre (slide between directions) ---
@@ -119,6 +175,117 @@ export function mountGamepad(root, io) {
   dpad.addEventListener('pointerup', dpadEnd);
   dpad.addEventListener('pointercancel', dpadEnd);
   dpad.addEventListener('lostpointercapture', dpadEnd);
+
+  // --- floating joystick: put a thumb anywhere on the left side, the stick appears under it.
+  // Read like a console stick in a fighting game: left/right walk, up jumps, down crouches, diagonals
+  // press both. Up and down need a bigger push than left/right so walking never jumps by accident,
+  // and a direction lets go a little later than it turns on so it doesn't flicker at the edge.
+  const zone = pad.querySelector('#stickZone');
+  const stick = pad.querySelector('#stick');
+  const body = pad.querySelector('.pad-body');
+  const thumb = stick.querySelector('.stick-thumb');
+  const art = getStickArt();
+  stick.querySelector('.stick-base').style.backgroundImage = `url(${art.base})`;
+  thumb.style.setProperty('--thumb', `url(${art.thumb})`);
+  thumb.style.setProperty('--thumb-on', `url(${art.thumbOn})`);
+  let stickPointer = null;
+  let cx = 0;
+  let cy = 0;
+  /** Screen point -> pad-body coordinates (the pad may be rotated 90°). */
+  function bodyPoint(e) {
+    const r = pad.getBoundingClientRect();
+    const [x, y] = pad.classList.contains('rotated') ? [e.clientY - r.top, r.right - e.clientX] : [e.clientX - r.left, e.clientY - r.top];
+    return [x - body.offsetLeft, y - body.offsetTop];
+  }
+  const stickRadius = () => stick.offsetWidth / 2 || 80;
+  function clampCentre() {
+    const R = stickRadius();
+    const maxX = zone.offsetLeft + zone.offsetWidth - R * 0.6;
+    cx = Math.min(Math.max(cx, R * 0.9), Math.max(R * 0.9, maxX));
+    cy = Math.min(Math.max(cy, R * 0.9), Math.max(R * 0.9, body.clientHeight - R * 0.9));
+  }
+  function placeStick(tx = 0, ty = 0) {
+    stick.style.left = `${cx}px`;
+    stick.style.top = `${cy}px`;
+    thumb.style.transform = `translate(${tx}px, ${ty}px)`;
+  }
+  function restStick() {
+    const R = stickRadius();
+    cx = zone.offsetLeft + R + 26;
+    cy = body.clientHeight - R - 18;
+    clampCentre();
+    placeStick();
+    stick.classList.remove('live');
+  }
+  function stickAt(e) {
+    const R = stickRadius();
+    const [px, py] = bodyPoint(e);
+    let dx = px - cx;
+    let dy = py - cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > R) {
+      // Dragged past the rim: the base follows the thumb, so turning around is always quick.
+      cx = px - (dx / dist) * R;
+      cy = py - (dy / dist) * R;
+      clampCentre();
+      dx = px - cx;
+      dy = py - cy;
+    }
+    const len = Math.hypot(dx, dy);
+    const k = len > R ? R / len : 1;
+    const nx = (dx * k) / R; // -1..1, +x = right
+    const ny = (dy * k) / R; // -1..1, +y = down
+    const travel = R * 0.62;
+    placeStick(nx * travel, ny * travel);
+    const want = new Set();
+    const side = (d) => (held.has(d) ? 0.24 : 0.36);
+    const vert = (d) => (held.has(d) ? 0.4 : 0.55);
+    if (nx > side('right')) want.add('right');
+    if (nx < -side('left')) want.add('left');
+    if (ny < -vert('up')) want.add('up');
+    if (ny > vert('down')) want.add('down');
+    for (const d of DIRS) (want.has(d) ? press : release)(d);
+  }
+  const stickEnd = (e) => {
+    if (e.pointerId !== stickPointer) return;
+    stickPointer = null;
+    DIRS.forEach(release);
+    restStick();
+  };
+  zone.addEventListener('pointerdown', (e) => {
+    if (stickPointer !== null) return;
+    e.preventDefault();
+    stickPointer = e.pointerId;
+    try { zone.setPointerCapture(e.pointerId); } catch { /* finger already gone */ }
+    [cx, cy] = bodyPoint(e);
+    clampCentre();
+    stick.classList.add('live');
+    stickAt(e);
+  });
+  zone.addEventListener('pointermove', (e) => e.pointerId === stickPointer && stickAt(e));
+  zone.addEventListener('pointerup', stickEnd);
+  zone.addEventListener('pointercancel', stickEnd);
+  zone.addEventListener('lostpointercapture', stickEnd);
+
+  // --- the switch between the two (also in the lobby and on the "your fight" screen) ---
+  const moveBtn = pad.querySelector('#gpMove');
+  function applyMoveMode() {
+    const mode = getMoveMode();
+    if (stickPointer !== null) stickEnd({ pointerId: stickPointer });
+    if (dpadPointer !== null) dpadEnd({ pointerId: dpadPointer });
+    pad.classList.toggle('move-stick', mode === 'stick');
+    moveBtn.textContent = mode === 'stick' ? '🕹 stick' : '✚ d-pad';
+    moveBtn.setAttribute('aria-label', `Movement: ${mode === 'stick' ? 'joystick' : 'D-pad'}. Tap to switch.`);
+    requestAnimationFrame(restStick);
+  }
+  moveBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    setMoveMode(getMoveMode() === 'stick' ? 'dpad' : 'stick');
+    haptics.tick();
+    applyMoveMode();
+  });
+  applyMoveMode();
+  rotate();
 
   // --- ability info: press and hold an ability button to see what it does ---
   const info = pad.querySelector('#gpInfo');
@@ -290,7 +457,7 @@ export function mountGamepad(root, io) {
     if (fx.kind === 'buzz') buzzTimer = setInterval(() => haptics.hit(4, false), 260);
     if (fx.kind === 'fakeMessage' || fx.kind === 'flipDpad') {
       const box = pad.querySelector('#gpFake');
-      box.innerHTML = fx.kind === 'flipDpad' ? '🔄 <b>D-pad flipped!</b>' : `<small>Messages · now</small><b>${esc(fx.text ?? '')}</b>`;
+      box.innerHTML = fx.kind === 'flipDpad' ? `🔄 <b>${getMoveMode() === 'stick' ? 'Stick' : 'D-pad'} flipped!</b>` : `<small>Messages · now</small><b>${esc(fx.text ?? '')}</b>`;
       box.hidden = false;
     }
     paintAbilities();

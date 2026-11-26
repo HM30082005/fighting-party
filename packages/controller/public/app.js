@@ -1,5 +1,5 @@
 // Phone controller: one screen per round, the landscape gamepad for fights, and automatic rejoin.
-import { glyphFor, mountGamepad } from './gamepad.js';
+import { getMoveMode, glyphFor, mountGamepad, setMoveMode } from './gamepad.js';
 import * as haptics from './haptics.js';
 import { paintLook } from '/theme/fighter.js';
 import { gridDataUrl } from '/theme/pixel-art.js';
@@ -327,6 +327,26 @@ function joinScreen() {
   };
 }
 
+// --- Movement setting: D-pad or floating joystick (remembered on this phone) ----
+
+function movePanel() {
+  return `<div class="panel"><h3>Fight controls</h3>
+    <div class="move-pick"><button class="secondary" data-m="dpad">✚ D-pad</button><button class="secondary" data-m="stick">🕹 Joystick</button></div>
+    <p class="muted small" id="moveHelp"></p></div>`;
+}
+function bindMovePanel() {
+  const paintPick = () => {
+    const mode = getMoveMode();
+    document.querySelectorAll('.move-pick button').forEach((b) => b.classList.toggle('sel', b.dataset.m === mode));
+    const help = $('#moveHelp');
+    if (help) help.textContent = mode === 'stick'
+      ? 'Put your left thumb anywhere on the left side and slide: sideways walks, up jumps, down crouches.'
+      : 'Four arrows under your left thumb. Slide between them for diagonals.';
+  };
+  document.querySelectorAll('.move-pick button').forEach((b) => (b.onclick = () => { setMoveMode(b.dataset.m); paintPick(); }));
+  paintPick();
+}
+
 // --- Lobby ------------------------------------------------------------------
 
 function lobbyScreen() {
@@ -334,7 +354,9 @@ function lobbyScreen() {
     <div class="panel center" id="youCard"><div class="big-emoji">🥊</div><h2>You're in!</h2><p class="muted" id="lobbyMsg"></p>
       <button class="wide" id="vipStart" hidden>Everybody's in!</button></div>
     <div class="panel"><h3>Players <span class="muted" id="count"></span></h3><div class="players" id="players"></div></div>
+    ${movePanel()}
     <button class="secondary wide" id="leave">Leave room</button>`);
+  bindMovePanel();
   $('#vipStart').onclick = async () => showError(await emit('player:start'));
   $('#leave').onclick = async () => {
     await emit('player:leave');
@@ -671,7 +693,9 @@ function readyScreen() {
       <button class="wide" id="ready">I'm ready!</button>
       <p class="muted small" id="readyMsg"></p>
     </div>
+    ${movePanel()}
     ${standingsPanel()}`);
+  bindMovePanel();
   $('#foe').textContent = nameOf(me.match.opponentId);
   $('#foe').style.color = colorOf(me.match.opponentId);
   $('#ready').onclick = async () => {
