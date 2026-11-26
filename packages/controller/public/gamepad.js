@@ -63,7 +63,7 @@ function getStickArt() {
 
 /**
  * @param {HTMLElement} root
- * @param {{ send: (button: string, down: boolean) => void, releaseAll: () => void, serverNow: () => number }} io
+ * @param {{ send: (button: string, down: boolean) => void, releaseAll: () => void, serverNow: () => number, keysAllowed?: () => boolean }} io
  */
 export function mountGamepad(root, io) {
   root.innerHTML = `
@@ -370,6 +370,7 @@ export function mountGamepad(root, io) {
   pad.addEventListener('gesturestart', stop);
 
   // --- keyboard, for testing on a computer: arrows/WASD, J punch, K kick, L block, 1-3 abilities ---
+  // Only when the host's advanced room settings allow the keyboard (stage 11).
   const KEYS = {
     ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
     a: 'left', d: 'right', w: 'up', s: 'down', j: 'punch', k: 'kick', l: 'block', 1: 'ab0', 2: 'ab1', 3: 'ab2',
@@ -378,6 +379,7 @@ export function mountGamepad(root, io) {
   const onKeyDown = (e) => {
     const b = keyOf(e);
     if (!b || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (io.keysAllowed && !io.keysAllowed()) return;
     e.preventDefault();
     if (!e.repeat) press(b);
   };

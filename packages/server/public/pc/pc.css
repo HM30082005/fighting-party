@@ -1,0 +1,75 @@
+/* PC play page (stage 11): the HUD over the live big screen and the binding dialog. */
+#pcHud { position: fixed; inset: 0; pointer-events: none; z-index: 10; font-family: var(--px-body); color: var(--ink); }
+#pcHud > * { pointer-events: auto; }
+#pcHud button { font-family: inherit; }
+
+.pc-top { position: absolute; bottom: 12px; right: 12px; display: flex; gap: 10px; align-items: center; opacity: 0.55; transition: opacity 0.2s; }
+.pc-top:hover, body:not(.pc-fighting) .pc-top { opacity: 1; }
+.pc-top .px-btn { font-size: 11px; padding: 8px 10px 10px; }
+.pc-chip { display: flex; gap: 14px; font-size: 20px; background: rgba(20, 8, 26, 0.8); padding: 4px 12px; box-shadow: 0 0 0 3px var(--night); }
+.pc-chip .on { color: var(--good); }
+.pc-chip .off { color: var(--muted); text-decoration: line-through; opacity: 0.8; }
+.blink { color: var(--gold); animation: pcBlink 1.2s steps(2, start) infinite; }
+@keyframes pcBlink { to { opacity: 0.35; } }
+
+.pc-card { position: absolute; left: 50%; bottom: 96px; transform: translateX(-50%); width: min(620px, 92vw); text-align: center; font-size: 24px; --u: 3px; padding: 18px 22px; }
+.pc-card b { font-weight: normal; color: var(--gold); font-size: 28px; }
+.pc-card p { margin: 10px 0 0; }
+.pc-card .dim { color: var(--muted); font-size: 20px; }
+.pc-card .px-btn { font-size: 13px; padding: 10px 14px 13px; margin: 6px 4px 0; display: inline-block; text-decoration: none; }
+.pc-card.pc-side { left: auto; right: 12px; bottom: 64px; transform: none; width: min(420px, 92vw); font-size: 20px; text-align: left; }
+.pc-card.pc-side b { font-size: 22px; }
+
+.pc-react { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; }
+.pc-react button { font-size: 26px; width: 48px; height: 48px; border: 0; background: rgba(20, 8, 26, 0.8); box-shadow: 0 0 0 3px var(--night); cursor: pointer; }
+.pc-react button:disabled { opacity: 0.4; }
+
+.pc-abil { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); display: flex; gap: 10px; }
+.pc-ab { display: flex; align-items: center; gap: 8px; background: rgba(20, 8, 26, 0.82); padding: 5px 10px 5px 5px; box-shadow: 0 0 0 3px var(--night); max-width: 260px; }
+.pc-ab-icon { position: relative; width: 48px; height: 48px; flex: none; display: grid; place-items: center; font-size: 28px; background: #3a1f38; overflow: hidden; }
+.pc-ab-icon img { width: 48px; height: 48px; image-rendering: pixelated; }
+.pc-ab-icon .cd { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: rgba(0, 0, 0, 0.65); }
+.pc-ab-icon em { position: absolute; inset: 0; display: grid; place-items: center; font: 16px var(--px-title); font-style: normal; color: #fff; text-shadow: 2px 2px 0 var(--night); }
+.pc-ab.on .pc-ab-icon { box-shadow: 0 0 0 3px var(--gold); }
+.pc-ab.passive { opacity: 0.7; }
+.pc-ab-txt { display: flex; flex-direction: column; min-width: 0; line-height: 1; }
+.pc-ab-txt b { font-weight: normal; font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pc-ab-txt small { font-size: 18px; color: var(--gold); }
+
+.pc-trick { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); background: rgba(20, 8, 26, 0.9); padding: 12px 20px; font-size: 30px; box-shadow: 0 0 0 4px var(--night), 0 0 0 7px var(--gold-deep); text-align: center; }
+.pc-trick small { display: block; font-size: 18px; color: var(--muted); }
+.pc-trick b { font-weight: normal; color: var(--gold); }
+
+.pc-focus { position: absolute; inset: 0; width: 100%; border: 0; background: rgba(10, 4, 14, 0.6); color: var(--gold); font: 44px var(--px-body); cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+.pc-focus small { font-size: 24px; color: var(--ink); }
+
+/* binding dialog */
+.pc-modal { position: fixed; inset: 0; z-index: 30; background: rgba(10, 4, 14, 0.7); display: flex; align-items: center; justify-content: center; padding: 12px; font-family: var(--px-body); }
+.pc-ctl { width: min(980px, 100%); max-height: calc(100vh - 24px); overflow: auto; --u: 3px; padding: 18px 20px; }
+.pc-ctl-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.pc-ctl-head h2 { font-size: 20px; margin: 0; }
+.pc-ctl-head .px-btn { font-size: 12px; padding: 8px 12px 11px; }
+.pc-help { font-size: 20px; color: var(--muted); margin: 10px 0; line-height: 1.15; }
+.pc-help b { color: var(--ink); font-weight: normal; }
+.pc-ctl-status { display: flex; gap: 22px; flex-wrap: wrap; font-size: 22px; margin-bottom: 8px; }
+.pc-binds { width: 100%; border-collapse: collapse; font-size: 20px; }
+.pc-binds thead th { font-weight: normal; color: var(--gold); text-align: left; padding: 4px 6px; font-size: 22px; }
+.pc-binds thead th.off { color: var(--muted); text-decoration: line-through; }
+.pc-binds tr.grp td { color: var(--muted); padding: 10px 6px 2px; font-size: 18px; text-transform: uppercase; letter-spacing: 0.08em; }
+.pc-binds tbody th { font-weight: normal; text-align: left; padding: 3px 8px 3px 6px; white-space: nowrap; }
+.pc-binds tr.live th { color: var(--good); }
+.pc-binds tr.live th::after { content: ' ●'; }
+.pc-binds td { padding: 3px 4px; }
+.pc-cell { display: flex; align-items: stretch; background: rgba(0, 0, 0, 0.35); box-shadow: inset 0 0 0 2px var(--panel-edge); min-width: 120px; }
+.pc-cell.rec { box-shadow: inset 0 0 0 3px var(--gold); animation: pcBlink 0.9s steps(2, start) infinite; }
+.pc-bind { flex: 1; text-align: left; font: 20px var(--px-body); color: var(--ink); background: none; border: 0; padding: 5px 8px; cursor: pointer; white-space: nowrap; }
+.pc-cell.empty .pc-bind { color: var(--muted); }
+.pc-bind:hover { background: rgba(255, 210, 90, 0.12); }
+.pc-clear { font: 16px var(--px-body); color: var(--muted); background: none; border: 0; padding: 0 8px; cursor: pointer; }
+.pc-clear:hover { color: var(--bad); }
+.pc-ctl-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; font-size: 20px; }
+.pc-ctl-foot .px-btn { font-size: 11px; padding: 7px 10px 10px; }
+.pc-msg { color: var(--gold); flex-basis: 100%; min-height: 1.1em; }
+.pc-test { flex: 1; color: var(--muted); }
+.pc-test b { color: var(--good); font-weight: normal; }
+.pc-fighting .pc-chip { display: none; }

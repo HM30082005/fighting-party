@@ -229,3 +229,23 @@ body { font-family: var(--px-body); font-size: 30px; line-height: 1.15; }
 .award .px-icon { width: 48px; height: 48px; image-rendering: pixelated; flex: none; }
 .award .px-icon.blank { display: grid; place-items: center; font-size: 30px; }
 .award .dim { font-size: 20px; color: var(--muted); }
+
+/* Stage 11: advanced room settings (host) and the PC hint in the lobby */
+.pc-hint { font-size: 24px; color: var(--muted); margin-top: 10px; }
+.pc-hint .link { font: inherit; color: var(--gold); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
+#advPanel { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(10, 4, 14, 0.55); z-index: 20; }
+.adv { width: 900px; display: flex; flex-direction: column; gap: 18px; }
+.adv-head { display: flex; justify-content: space-between; align-items: center; }
+.adv-head h2 { font-size: 26px; margin: 0; }
+.adv-text { font-size: 26px; margin: 0; color: var(--muted); }
+.adv-text b { color: var(--ink); font-weight: normal; }
+.adv-row { display: flex; align-items: center; gap: 20px; text-align: left; font: 28px var(--px-body); color: var(--ink); background: rgba(0, 0, 0, 0.3); border: 0; padding: 16px 20px; cursor: pointer; box-shadow: inset 0 0 0 4px var(--panel-edge); }
+.adv-row b { display: block; font-weight: normal; font-size: 32px; }
+.adv-row small { display: block; font-size: 22px; color: var(--muted); }
+.adv-row > span:nth-child(2) { flex: 1; }
+.adv-state { font-family: var(--px-title); font-size: 16px; color: var(--bad); }
+.adv-row.on .adv-state { color: var(--good); }
+.adv-switch { width: 64px; height: 32px; background: var(--night); position: relative; flex: none; box-shadow: inset 0 0 0 4px #3a1f38; }
+.adv-switch i { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; background: var(--muted); transition: left 0.15s; }
+.adv-row.on .adv-switch { background: #2f6b2a; }
+.adv-row.on .adv-switch i { left: 36px; background: var(--gold); }

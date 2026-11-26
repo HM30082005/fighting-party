@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import {
+  DEFAULT_CONTROLS,
   DEFAULT_SPICE,
   DRAFT_KEEP,
   DRAFT_OFFERED,
@@ -12,6 +13,8 @@ import {
   hostSettingsSchema,
   type HostSettingsInput,
   type HostState,
+  type InputSource,
+  type RoomControls,
   type SpiceLevel,
   type SurveyCategory,
   type CreateSubmission,
@@ -226,6 +229,12 @@ export class Room {
   private jobCounter = 0;
   /** Host's lobby setting: how spicy the survey gets. */
   spice: SpiceLevel = DEFAULT_SPICE;
+  /** Advanced room settings (stage 11): which PC controls the PC play page may use. */
+  controls: RoomControls = { ...DEFAULT_CONTROLS };
+  /** PC play pages (stage 11): player → the socket of their /pc page (one per player, newest wins). */
+  private pads = new Map<string, string>();
+  /** Player → the socket their last fight input came from (the phone or the PC play page), to measure lag there. */
+  private inputSockets = new Map<string, string>();
   /** Bumped for every game, so a late AI answer from an earlier game is ignored. */
   private gameNo = 0;
   /** Round 2: author → the friend they write about. */
@@ -343,6 +352,8 @@ export class Room {
     if (!this.players.has(playerId)) throw new GameError('No such player.');
     if (this.phase !== 'lobby') throw new GameError('Players can only be removed in the lobby.');
     this.players.delete(playerId);
+    this.pads.delete(playerId);
+    this.inputSockets.delete(playerId);
     this.touch();
   }
 
@@ -363,6 +374,52 @@ export class Room {
     p.disconnectedAt = Date.now();
     this.fight?.releaseAll(playerId);
     this.touch();
+  }
+
+  /** A PC play page attached for this player. Returns the socket of the page it replaces, if any. */
+  bindPad(playerId: string, socketId: string): string | null {
+    if (!this.players.has(playerId)) return null;
+    const old = this.pads.get(playerId) ?? null;
+    this.pads.set(playerId, socketId);
+    this.touch();
+    return old !== socketId ? old : null;
+  }
+
+  unbindPad(playerId: string, socketId: string): void {
+    if (this.pads.get(playerId) !== socketId) return;
+    this.pads.delete(playerId);
+    if (this.inputSockets.get(playerId) === socketId) this.inputSockets.delete(playerId);
+    this.fight?.releaseAll(playerId);
+    this.touch();
+  }
+
+  padSocket(playerId: string): string | null {
+    return this.pads.get(playerId) ?? null;
+  }
+
+  /**
+   * A press from the PC play page's gamepad or keyboard. Dropped when the room doesn't allow that
+   * control (a release always goes through, so nothing stays held when the host switches it off).
+   * It then counts exactly like a phone press, so the fight doesn't know the difference.
+   */
+  padInput(playerId: string, source: InputSource, button: FightButton, down: boolean, stamp?: number, socketId?: string): boolean {
+    if (down && !this.controls[source]) return false;
+    if (socketId) this.inputSockets.set(playerId, socketId);
+    this.input(playerId, button, down, stamp);
+    return true;
+  }
+
+  /** The phone sent a fight input: measure its lag again. */
+  notePhoneInput(playerId: string, socketId: string): void {
+    this.inputSockets.set(playerId, socketId);
+  }
+
+  /** The socket to measure this player's lag on: where their presses come from right now. */
+  pingSocket(playerId: string): string | null {
+    const p = this.players.get(playerId);
+    const last = this.inputSockets.get(playerId);
+    if (last && (last === p?.socketId || last === this.pads.get(playerId))) return last;
+    return p?.socketId ?? this.pads.get(playerId) ?? null;
   }
 
   setHostSocket(socketId: string | null): void {
@@ -438,8 +495,16 @@ export class Room {
     this.assertOpen();
     const parsed = hostSettingsSchema.safeParse(raw);
     if (!parsed.success) throw new GameError('Unknown setting.');
-    if (parsed.data.spice !== this.spice && this.phase !== 'lobby') throw new GameError('The roast level can only be changed in the lobby.');
-    this.spice = parsed.data.spice;
+    const { spice, gamepad, keyboard } = parsed.data;
+    if (spice !== undefined && spice !== this.spice && this.phase !== 'lobby') throw new GameError('The roast level can only be changed in the lobby.');
+    if (spice !== undefined) this.spice = spice;
+    // Advanced room settings work any time: a control switched off mid-fight lets go of what it held.
+    if (gamepad !== undefined || keyboard !== undefined) {
+      const before = this.controls;
+      this.controls = { gamepad: gamepad ?? before.gamepad, keyboard: keyboard ?? before.keyboard };
+      const turnedOff = (before.gamepad && !this.controls.gamepad) || (before.keyboard && !this.controls.keyboard);
+      if (turnedOff && this.fight) for (const id of this.pads.keys()) this.fight.side(id) && this.fight.releaseAll(id);
+    }
     this.touch();
   }
 
@@ -1586,7 +1651,8 @@ export class Room {
         id: p.id,
         name: p.name,
         color: p.color,
-        connected: p.connected,
+        // A PC player may keep only the PC play page open during the fights.
+        connected: p.connected || this.pads.has(p.id),
         isVip: p.id === vip,
         done: this.isDone(p.id),
         look: p.look,
@@ -1624,6 +1690,7 @@ export class Room {
       joinUrl,
       tournament,
       spice: this.spice,
+      controls: { ...this.controls },
       surveyStatus: this.phase === 'survey' ? (this.surveyWriting ? 'writing' : 'answering') : null,
       draftStatus: this.phase === 'draft' ? (this.draftWriting ? 'writing' : 'picking') : null,
       kitsReady: this.phase === 'draft' ? [...this.draftCards.keys()] : [],

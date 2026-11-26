@@ -5,8 +5,8 @@ big screen (stream it on Discord); everyone else plays from their phone by openi
 
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
 **stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)**, **stage 7 (roast survey)**,
-**stage 8 (ability engine)**, **stage 9 (AI abilities and blind draft)** and **stage 10 (tournament, saved fighters
-and bots)**.
+**stage 8 (ability engine)**, **stage 9 (AI abilities and blind draft)**, **stage 10 (tournament, saved fighters
+and bots)** and **stage 11 (advanced room settings, PC gamepad and keyboard)**.
 Round 1 turns each player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real
 fights (simulated on the server, drawn live on the big screen). Round 2 has everyone answer AI-written questions
 about a friend. Round 3 turns those stories into 5 abilities per fighter, with pixel icons; everyone picks 3 blind,
@@ -31,7 +31,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 136 tests, incl. a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # 146 tests, incl. the PC play page with gamepad and keyboard, a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -48,6 +48,39 @@ so two normal tabs of the same browser count as the same player).
 official `cloudflared` binary once (or uses one already installed, e.g. `brew install cloudflared`).
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
+
+## PC players: advanced room settings, gamepad and keyboard (stage 11)
+
+- **Advanced room settings (host).** In the lobby click **Advanced settings** (next to the join address), or **Room
+  settings** in the host bar at any time. Two switches, each on or off: **Gamepad control** and **Keyboard control**.
+  Off means that control is ignored (the server drops its presses, and anything it was holding is let go). Phones
+  always work. The host page remembers your last choice for the next room.
+- **PC play page: `/pc?room=CODE`.** Its own address, separate from the view-only `/watch` page. It shows the big
+  screen live and plays as the player who joined **in the same browser** (it uses the game page's saved session; no
+  name or code to type). It takes the gamepad and/or keyboard only when the room allows them. Browsers only send
+  gamepad and key input to the tab in front, so this one page is where you watch and play at once. If you click
+  away mid-fight it lets go of everything and shows "Click here to take control again".
+- **When people get pointed there.** The game page (where you join, upload, answer and pick abilities) takes no
+  gamepad. Once the abilities are picked, a player on a computer sees **Open the PC play page** on the game page.
+  Ready for your fight with **Start** (gamepad), **Enter** or the button. Emoji reactions work there too.
+- **"Press any button to connect".** Browsers hide gamepads until a button is pressed; the page says so until one
+  shows up (Xbox, PlayStation, Switch Pro and others with the browser's standard layout).
+- **Controls (⚙ on the PC play page).** Dota-style: each action (move left/right, jump, crouch, punch, kick, block,
+  ability 1-3) has 2 boxes for the gamepad and 2 for the keyboard. Click a box, press a button, or hold a few
+  together (a chord, like **L2 + R2**) and let go. Sticks (each direction) and triggers can be bound. A chord that is
+  already used elsewhere moves to the new action. **Esc** cancels, **✕** clears, **Reset** goes back to the
+  defaults. Saved in this browser. While the dialog is open nothing goes to the fight, and the rows light up for
+  what you press, so you can test.
+- **Chords.** Buttons held at the same time, not one after another. If one binding is part of a bigger one that is
+  held (L2 and L2 + R2), only the bigger one counts. A press that could still become a chord waits 70 ms for the
+  rest of it (a quick tap still counts once); after a chord, its leftover button does nothing until let go.
+- **Same buttons as a phone.** The page sends the very same 10 buttons a phone sends, so the fight doesn't know the
+  difference. Lag is measured on the page the presses come from, and the opponent's phone tricks apply there too
+  (shuffled abilities, a hidden button, flipped left/right, fake messages; "buzz" and getting hit rumble the gamepad).
+- Default gamepad: D-pad or left stick to move, X/□ punch, A/✕ kick, RB/R1 or LT/L2 block, Y/△ B/○ RT/R2 abilities.
+  Default keyboard: WASD or arrows, J punch, K kick, L block, 1-3 or U I O abilities.
+- Code: `packages/server/public/pc/` (`binds.js` = bindings and chord logic, tested in `test/stage11.test.ts`;
+  `devices.js` = reading the gamepad and keys; `controls-ui.js` = the binding dialog; `pc.js` = the page).
 
 ## Tournament, saved fighters and bots (stage 10)
 
@@ -242,8 +275,8 @@ The game asks an AI (text and photos in, JSON out; never an image-generation mod
   both (up to 200 ms extra). Each fighter's ping shows under their health bar.
 - **Watch page for far-away friends**: `/watch?room=CODE` shows the big screen live from the server,
   without the Discord stream delay (the lobby shows the link). Fight on the phone, watch there.
-- Testing on a computer: the phone page also takes the keyboard. Arrows or WASD, J punch, K kick,
-  L block, 1-3 abilities.
+- Testing on a computer: the phone page also takes the keyboard (when the room allows the keyboard, see stage 11).
+  Arrows or WASD, J punch, K kick, L block, 1-3 abilities.
 - Preview without phones: http://localhost:3030/host?demo=fight plays a scripted fight.
 
 ## The big screen (stage 3)

@@ -196,9 +196,33 @@ export const surveySubmissionSchema = z.object({
   madeUp: z.boolean().optional(),
 });
 
-/** Host settings that can be changed in the lobby. */
-export const hostSettingsSchema = z.object({ spice: z.enum(SPICE_LEVELS) });
+/**
+ * Host settings. The roast level can only change in the lobby; the advanced room settings
+ * (which PC controls are allowed) can change any time. Send only what changes.
+ */
+export const hostSettingsSchema = z.object({
+  spice: z.enum(SPICE_LEVELS).optional(),
+  /** Advanced room settings (stage 11): PC players may play with a gamepad on the PC play page. */
+  gamepad: z.boolean().optional(),
+  /** Advanced room settings (stage 11): PC players may play with the keyboard. */
+  keyboard: z.boolean().optional(),
+});
 export type HostSettingsInput = z.input<typeof hostSettingsSchema>;
+
+/** Stage 11: which PC controls a room allows (the host's advanced room settings). Off = ignored. */
+export interface RoomControls {
+  gamepad: boolean;
+  keyboard: boolean;
+}
+export const DEFAULT_CONTROLS: RoomControls = { gamepad: true, keyboard: true };
+
+/** Stage 11: the PC play page (/pc) attaches to a player who joined in this browser. */
+export const padAttachSchema = z.object({ roomCode, sessionToken: token });
+export type PadAttachInput = z.input<typeof padAttachSchema>;
+
+/** Where a PC press came from, so the server can drop controls the room doesn't allow. */
+export const INPUT_SOURCES = ['gamepad', 'keyboard'] as const;
+export type InputSource = (typeof INPUT_SOURCES)[number];
 
 /** Round 3: keep exactly 3 of the 5 offered cards. */
 export const draftSubmissionSchema = z.object({
@@ -219,6 +243,10 @@ export const fightInputSchema = z.object({
   t: z.number().finite().optional(),
 });
 export type FightInput = z.infer<typeof fightInputSchema>;
+
+/** The same press or release, from the PC play page's gamepad or keyboard (stage 11). */
+export const padInputSchema = fightInputSchema.extend({ source: z.enum(INPUT_SOURCES) });
+export type PadInput = z.infer<typeof padInputSchema>;
 
 export const reactionSchema = z.object({ emoji: z.enum(REACTIONS) });
 
@@ -321,6 +349,8 @@ export interface RoomState {
   tournament: TournamentView | null;
   /** How spicy the roast survey gets (host's lobby setting). */
   spice: SpiceLevel;
+  /** Advanced room settings: which PC controls are allowed on the PC play page (stage 11). */
+  controls: RoomControls;
   /** Round 2 only: 'writing' while the AI still writes questions for someone, then 'answering'. */
   surveyStatus: 'writing' | 'answering' | null;
   /** Round 3 only: 'writing' while the AI still makes someone's abilities, then 'picking'. */
@@ -564,6 +594,14 @@ export interface ClientToServerEvents {
 
   'viewer:watch': (input: ViewerWatchInput, ack: Ack) => void;
 
+  /** Stage 11, PC play page: follow the room as this browser's player (big screen + their controls). */
+  'pad:attach': (input: PadAttachInput, ack: Ack<{ playerId: string; roomCode: string }>) => void;
+  /** A gamepad or keyboard press/release from the PC play page. No ack. */
+  'pad:input': (input: PadInput) => void;
+  'pad:releaseAll': () => void;
+  /** Ready for my match (Start / Enter / the Ready button on the PC play page). */
+  'pad:ready': (ack: Ack) => void;
+
   'player:join': (input: PlayerJoinInput, ack: Ack<PlayerJoined>) => void;
   'player:resume': (input: PlayerResumeInput, ack: Ack<PlayerJoined>) => void;
   'player:start': (ack: Ack) => void;
@@ -588,6 +626,8 @@ export interface ServerToClientEvents {
   'host:private': (state: HostState) => void;
   /** This session was opened on another tab or device. */
   'session:replaced': () => void;
+  /** Stage 11: the PC play page was opened again in another tab; this one stops taking input. */
+  'pad:replaced': () => void;
   'room:closed': (reason: string) => void;
   'player:kicked': () => void;
   'fight:hit': (hit: HitEvent) => void;

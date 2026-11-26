@@ -684,8 +684,27 @@ function draftLockedScreen() {
 
 // --- Round 4: tournament ------------------------------------------------------
 
+// --- On a computer: the PC play page (stage 11) --------------------------------
+
+/** A computer with a mouse (not a phone or tablet). */
+const onComputer = () => matchMedia('(hover: hover) and (pointer: fine)').matches && !matchMedia('(any-pointer: coarse)').matches;
+const pcAllowed = () => !!(pub?.controls?.gamepad || pub?.controls?.keyboard);
+function pcPanel() {
+  if (!onComputer() || !pcAllowed()) return '';
+  const c = pub.controls;
+  const what = c.gamepad && c.keyboard ? 'a gamepad or the keyboard' : c.gamepad ? 'a gamepad' : 'the keyboard';
+  return `<div class="panel pc-panel"><h3>🖥 On a computer?</h3>
+    <p class="small">Open the <b>PC play page</b>: it shows the fights live and you play with ${what}. Keep it in front while you fight.</p>
+    <button class="wide" id="openPc">Open the PC play page</button></div>`;
+}
+function bindPcPanel() {
+  const b = $('#openPc');
+  if (b) b.onclick = () => window.open(`/pc?room=${encodeURIComponent(pub.code)}`, 'fp-pc');
+}
+
 function readyScreen() {
   portrait(`
+    ${pcPanel()}
     <div class="panel center">
       <div class="round">Your fight</div>
       <div class="vs" style="margin:14px 0"><h2 style="color:${esc(self()?.color)}">${esc(me.name)}</h2><b>VS</b><h2 id="foe"></h2></div>
@@ -696,6 +715,7 @@ function readyScreen() {
     ${movePanel()}
     ${standingsPanel()}`);
   bindMovePanel();
+  bindPcPanel();
   $('#foe').textContent = nameOf(me.match.opponentId);
   $('#foe').style.color = colorOf(me.match.opponentId);
   $('#ready').onclick = async () => {
@@ -724,6 +744,7 @@ function fightScreen() {
     send: (button, down) => socket.connected && socket.emit('player:input', { button, down, t: Math.round(serverNow()) }),
     releaseAll: () => socket.connected && socket.emit('player:releaseAll'),
     serverNow,
+    keysAllowed: () => pub?.controls?.keyboard !== false,
   });
   return {
     timer: pad.setTimer,
@@ -759,6 +780,7 @@ function kitPanel() {
 
 function betweenScreen() {
   portrait(`
+    ${pcPanel()}
     <div class="panel" id="now"></div>
     <div class="panel"><h3>Send a reaction</h3><div class="reactions">${REACTIONS.map((e) => `<button data-e="${e}">${e}</button>`).join('')}</div></div>
     <div id="next"></div>
@@ -770,6 +792,7 @@ function betweenScreen() {
     setTimeout(() => (b.disabled = false), 500);
     showError(await emit('player:react', { emoji: b.dataset.e }));
   }));
+  bindPcPanel();
   let lastKit = '';
   let lastStandings = '';
   return {

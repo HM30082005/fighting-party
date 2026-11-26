@@ -42,10 +42,12 @@ export function createHostView(root, handlers = {}) {
       <div id="hostbar">
         <span class="hint">Host buttons hide when the mouse stops. Press H to show or hide.</span>
         <button class="px-btn dark" id="libBtn" title="See and delete saved fighters (opens a new tab)">Saved fighters</button>
+        <button class="px-btn dark" id="advBarBtn" title="What players may use to play in this room">Room settings</button>
         <button class="px-btn dark" id="skipBtn">Skip</button>
         <button class="px-btn dark" id="restartBtn">New game</button>
         <button class="px-btn red" id="closeBtn">Close room</button>
       </div>
+      <div id="advPanel" hidden></div>
       <div id="toast" hidden></div>
       <div id="offline" hidden><div class="px-panel px-notch"><div class="px-label">Connection lost</div><div class="big">Reconnecting…</div></div></div>
     </div>`;
@@ -87,6 +89,30 @@ export function createHostView(root, handlers = {}) {
   $('#closeBtn').onclick = () => handlers.onClose?.();
   // The saved-fighter library opens in its own tab so the room keeps running here.
   $('#libBtn').onclick = () => window.open('/fighters', '_blank');
+
+  // Advanced room settings (stage 11): which PC controls the PC play page (/pc) may use. Any time.
+  const ADV = [
+    ['gamepad', '🎮 Gamepad control', 'PC players can fight with a gamepad (Xbox, PlayStation, Switch Pro...) on the PC play page.'],
+    ['keyboard', '⌨ Keyboard control', 'PC players can fight with the keyboard on the PC play page (and on the game page).'],
+  ];
+  let advOpen = false;
+  function paintAdv() {
+    const el = $('#advPanel');
+    el.hidden = !advOpen || !state;
+    if (el.hidden) return;
+    const c = state.controls ?? { gamepad: true, keyboard: true };
+    el.innerHTML = `<div class="px-panel px-notch adv">
+      <div class="adv-head"><h2 class="px-title">Advanced room settings</h2><button class="px-btn dark" id="advClose">Done</button></div>
+      <p class="adv-text">What players may use to play in this room. Off means it's ignored. Phones always work.
+        Players on a computer get pointed to the <b>PC play page</b> once the abilities are picked: it shows the fights and takes their controls.</p>
+      ${ADV.map(([k, label, tip]) => `<button class="adv-row ${c[k] ? 'on' : ''}" data-adv="${k}" aria-pressed="${c[k] ? 'true' : 'false'}">
+        <span class="adv-switch"><i></i></span><span><b>${label}</b><small>${tip}</small></span><span class="adv-state">${c[k] ? 'ON' : 'OFF'}</span></button>`).join('')}
+    </div>`;
+    el.querySelector('#advClose').onclick = () => { advOpen = false; paintAdv(); };
+    el.querySelectorAll('[data-adv]').forEach((b) => (b.onclick = () => handlers.onControls?.({ [b.dataset.adv]: !c[b.dataset.adv] })));
+  }
+  const openAdv = () => { advOpen = !advOpen; paintAdv(); };
+  $('#advBarBtn').onclick = openAdv;
 
   const player = (id) => state?.players.find((p) => p.id === id);
   const nameOf = (id) => player(id)?.name ?? '?';
@@ -146,6 +172,7 @@ export function createHostView(root, handlers = {}) {
   // -------------------------------------------------------------------------- screens
 
   function startScreen() {
+    if (handlers.pc) return pcScreen();
     if (watching) return watchScreen();
     return `
       <div class="title-wrap">
@@ -176,6 +203,21 @@ export function createHostView(root, handlers = {}) {
       <div class="footer-note">Fight on your phone, watch here: no stream delay</div>`;
   }
 
+  /** PC play page before it has a room (pc.js shows what to do on top). */
+  function pcScreen() {
+    return `
+      <div class="title-wrap">
+        <div class="logo-box"><h1 class="px-title logo small">Party Fighter</h1></div>
+      </div>
+      <div class="footer-note">PC play: watch the fights and play with your gamepad or keyboard</div>`;
+  }
+
+  function controlsLine(s) {
+    const c = s.controls ?? { gamepad: true, keyboard: true };
+    const on = [c.gamepad && '🎮 gamepad', c.keyboard && '⌨ keyboard'].filter(Boolean);
+    return `<div class="pc-hint">On a computer? ${on.length ? `Play with ${on.join(' or ')}` : 'PC controls are off'}${watching ? '' : ' · <button class="link" id="advBtn">Advanced settings</button>'}</div>`;
+  }
+
   function lobbyScreen() {
     const s = state;
     const slots = [];
@@ -195,6 +237,7 @@ export function createHostView(root, handlers = {}) {
           <div class="px-label">Join on your phone</div>
           <div class="url">${esc(s.joinUrl.replace(/^https?:\/\//, ''))}</div>
           ${local ? '<div class="warn">No tunnel or Wi-Fi address yet: only this computer can join.</div>' : ''}
+          ${controlsLine(s)}
           ${!local && !watching ? `<div class="watch-hint">Far away? Watch live at <b>${esc(s.joinUrl.replace(/^https?:\/\//, '').replace('/?room=', '/watch?room='))}</b></div>` : ''}
           <div class="code-row">
             <div>
@@ -392,7 +435,7 @@ export function createHostView(root, handlers = {}) {
     const live = liveMatch();
     if (live) return `fight:${live.fightId}:${live.index}:${live.a}:${live.b}:${s.players.map((p) => p.id + p.name + p.color).join()}`;
     if (s.phase === 'tournament') return `tour:${JSON.stringify(s.tournament)}:${s.players.map((p) => p.id + p.connected).join()}`;
-    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}:${s.spice}:${s.surveyStatus}:${s.draftStatus}:${s.kitsReady?.length ?? 0}`;
+    return `${s.phase}:${JSON.stringify(s.players)}:${s.joinUrl}:${s.code}:${s.spice}:${JSON.stringify(s.controls ?? null)}:${s.surveyStatus}:${s.draftStatus}:${s.kitsReady?.length ?? 0}`;
   }
 
   function wire() {
@@ -423,6 +466,8 @@ export function createHostView(root, handlers = {}) {
       root.querySelector('#botCancel').onclick = () => pickBot(false);
       root.querySelectorAll('[data-bot]').forEach((b) => (b.onclick = () => { pickBot(false); handlers.onAddBot?.(b.dataset.bot); }));
     }
+    const adv = root.querySelector('#advBtn');
+    if (adv) adv.onclick = openAdv;
     const again = root.querySelector('#againBtn');
     if (again) again.onclick = () => handlers.onRestart?.();
     root.querySelectorAll('[data-spice]').forEach((b) => (b.onclick = () => handlers.onSpice?.(b.dataset.spice)));
@@ -440,6 +485,8 @@ export function createHostView(root, handlers = {}) {
     $('#restartBtn').hidden = !state || state.phase === 'lobby';
     $('#closeBtn').hidden = !state;
     $('#libBtn').hidden = !state || state.phase !== 'lobby' || !handlers.aiStatus;
+    $('#advBarBtn').hidden = !state || watching;
+    paintAdv();
     if (key === screenKey) return;
     screenKey = key;
     const phase = state?.phase ?? 'start';

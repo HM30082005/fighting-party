@@ -13,6 +13,8 @@ import {
   hostKickSchema,
   hostAddBotSchema,
   hostResumeSchema,
+  padAttachSchema,
+  padInputSchema,
   playerJoinSchema,
   playerResumeSchema,
   viewerWatchSchema,
@@ -52,7 +54,8 @@ export interface GameServerOptions {
 }
 
 interface SocketData {
-  role?: 'host' | 'player' | 'viewer';
+  /** pad = the PC play page (stage 11): watches like a viewer, plays as its player. */
+  role?: 'host' | 'player' | 'viewer' | 'pad';
   roomCode?: string;
   playerId?: string;
 }
@@ -128,7 +131,9 @@ export async function createGameServer(options: GameServerOptions = {}) {
     log: (m) => console.log(`[party] ${m}`),
     onHit: (room, { victimId, hit }) => {
       const sid = room.players.get(victimId)?.socketId;
-      if (sid) io.to(sid).emit('fight:hit', hit);
+      const pad = room.padSocket(victimId);
+      // The phone vibrates; the PC play page rumbles the gamepad.
+      if (sid || pad) io.to([sid, pad].filter((x): x is string => !!x)).emit('fight:hit', hit);
     },
     // Fight frames go to the big screen only; phones get health and cooldowns via their private state.
     onFrame: (room, frame) => {
@@ -170,6 +175,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
   registerPresetRoutes(app, storage, manager);
   // Spectator page for friends far away: the same big screen, live from the server (no stream delay).
   app.get('/watch', (_req, reply) => reply.sendFile('host.html'));
+  // Stage 11: the PC play page. The same live big screen, plus this browser's player's gamepad / keyboard.
+  app.get('/pc', (_req, reply) => reply.header('cache-control', 'no-cache').sendFile('pc.html'));
   /** AI-drawn art of the drafted abilities (stage 9), fetched by the big screen when artVersion changes. */
   app.get<{ Params: { code: string } }>('/api/rooms/:code/art', (req, reply) => {
     const room = manager.get(req.params.code);
@@ -201,8 +208,12 @@ export async function createGameServer(options: GameServerOptions = {}) {
       if (room.isClosed) continue;
       io.to(`room:${room.code}`).emit('room:state', room.publicState(joinUrlFor(room.code)));
       for (const p of room.players.values()) {
+        const pad = room.padSocket(p.id);
+        if (!p.socketId && !pad) continue;
         const priv = room.privateState(p.id);
-        if (p.socketId && priv) io.to(p.socketId).emit('player:private', priv);
+        if (!priv) continue;
+        if (p.socketId) io.to(p.socketId).emit('player:private', priv);
+        if (pad) io.to(pad).emit('player:private', priv);
       }
       if (room.hostSocketId) io.to(room.hostSocketId).emit('host:private', room.hostState());
     }
@@ -274,6 +285,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
       const room = manager.get(socket.data.roomCode);
       if (room && socket.data.role === 'host') room.setHostSocket(socket.id);
       if (room && socket.data.role === 'player' && socket.data.playerId) room.bindSocket(socket.data.playerId, socket.id);
+      if (room && socket.data.role === 'pad' && socket.data.playerId) room.bindPad(socket.data.playerId, socket.id);
     }
 
     socket.on('time:ping', (_clientNow, ack) => typeof ack === 'function' && ack(Date.now()));
@@ -418,7 +430,9 @@ export async function createGameServer(options: GameServerOptions = {}) {
       if (role !== 'player' || !playerId || !roomCode || !allowInput()) return;
       const parsed = fightInputSchema.safeParse(input);
       if (!parsed.success) return;
-      manager.get(roomCode)?.input(playerId, parsed.data.button, parsed.data.down, parsed.data.t);
+      const room = manager.get(roomCode);
+      room?.notePhoneInput(playerId, socket.id);
+      room?.input(playerId, parsed.data.button, parsed.data.down, parsed.data.t);
     });
     socket.on('player:releaseAll', () => {
       const { roomCode, role, playerId } = socket.data;
@@ -440,12 +454,63 @@ export async function createGameServer(options: GameServerOptions = {}) {
       }),
     );
 
+    // ---------------- PC play page (stage 11) ----------------
+    // Attaches with the session this browser's game page saved, so nobody can play as someone else.
+    socket.on(
+      'pad:attach',
+      handle((input: unknown) => {
+        const { roomCode, sessionToken } = parse(padAttachSchema, input);
+        const room = manager.get(roomCode);
+        const player = room?.findBySession(sessionToken);
+        if (!room || !player) throw new GameError('Your game has ended. Join again on the game page, then come back here.');
+        if (socket.data.roomCode && (socket.data.role !== 'pad' || socket.data.roomCode !== room.code)) throw new GameError('Already following a room.');
+        socket.data = { role: 'pad', roomCode: room.code, playerId: player.id };
+        void socket.join(`room:${room.code}`);
+        void socket.join(`watch:${room.code}`);
+        const old = room.bindPad(player.id, socket.id);
+        if (old) {
+          io.to(old).emit('pad:replaced');
+          const oldSock = io.sockets.sockets.get(old);
+          if (oldSock) {
+            oldSock.data = {};
+            oldSock.leave(`room:${room.code}`);
+            oldSock.leave(`watch:${room.code}`);
+          }
+        }
+        socket.emit('room:state', room.publicState(joinUrlFor(room.code)));
+        const priv = room.privateState(player.id);
+        if (priv) socket.emit('player:private', priv);
+        return { playerId: player.id, roomCode: room.code };
+      }),
+    );
+    const allowPad = rateLimiter(60, 60);
+    socket.on('pad:input', (input: unknown) => {
+      const { roomCode, role, playerId } = socket.data;
+      if (role !== 'pad' || !playerId || !roomCode || !allowPad()) return;
+      const parsed = padInputSchema.safeParse(input);
+      if (!parsed.success) return;
+      const { source, button, down, t } = parsed.data;
+      manager.get(roomCode)?.padInput(playerId, source, button, down, t, socket.id);
+    });
+    socket.on('pad:releaseAll', () => {
+      const { roomCode, role, playerId } = socket.data;
+      if (role === 'pad' && playerId && roomCode) manager.get(roomCode)?.releaseAll(playerId);
+    });
+    socket.on(
+      'pad:ready',
+      handle(() => {
+        const room = requireRoom(socket);
+        if (socket.data.role !== 'pad' || !socket.data.playerId) throw new GameError('Open this page from the game page first.');
+        room.submit(socket.data.playerId, { phase: 'tournament', data: { ready: true } });
+      }),
+    );
+
     const allowReaction = rateLimiter(2, 4);
     socket.on(
       'player:react',
       handle((input: unknown) => {
         const room = requireRoom(socket);
-        if (socket.data.role !== 'player' || !socket.data.playerId) throw new GameError('Join the room first.');
+        if ((socket.data.role !== 'player' && socket.data.role !== 'pad') || !socket.data.playerId) throw new GameError('Join the room first.');
         const { emoji } = parse(reactionSchema, input);
         if (!allowReaction()) throw new GameError('Easy there!');
         const to = io.to(`watch:${room.code}`);
@@ -459,6 +524,7 @@ export async function createGameServer(options: GameServerOptions = {}) {
       if (!room) return;
       if (role === 'host' && room.hostSocketId === socket.id) room.setHostSocket(null);
       if (role === 'player' && playerId) room.unbindSocket(playerId, socket.id);
+      if (role === 'pad' && playerId) room.unbindPad(playerId, socket.id);
     });
   });
 
@@ -467,7 +533,8 @@ export async function createGameServer(options: GameServerOptions = {}) {
   const pinger = setInterval(() => {
     for (const room of manager.all()) {
       for (const playerId of room.pingTargets()) {
-        const sid = room.players.get(playerId)?.socketId;
+        // Measure wherever their presses come from: the phone or the PC play page.
+        const sid = room.pingSocket(playerId);
         const sock = sid ? io.sockets.sockets.get(sid) : undefined;
         if (!sock) continue;
         const t0 = performance.now();
