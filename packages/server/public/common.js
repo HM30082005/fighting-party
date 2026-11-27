@@ -1,10 +1,11 @@
+import { t as tr } from '/i18n.js';
 // Shared helpers for the stage 1 test pages.
 export const $ = (sel) => document.querySelector(sel);
 export function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 export function emit(socket, event, ...args) {
-  return new Promise((resolve) => socket.timeout(8000).emit(event, ...args, (err, res) => resolve(err ? { ok: false, error: 'No answer from the host.' } : res)));
+  return new Promise((resolve) => socket.timeout(8000).emit(event, ...args, (err, res) => resolve(err ? { ok: false, error: tr("No answer from the host.") } : res)));
 }
 // Countdown that corrects for the difference between this device's clock and the server's.
 let skew = 0;

@@ -11,6 +11,7 @@ export * from './look.ts';
 export * from './abilities.ts';
 export * from './presets.ts';
 export * from './learn.ts';
+export { RUSSIAN_ACTIVATIONS, RUSSIAN_EFFECTS, RUSSIAN_STATUSES, RUSSIAN_TRIGGERS } from './learn.ru.ts';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -97,7 +98,8 @@ export const FIGHT_MAX_HP = 100;
 
 /** Stage 4: the server simulates fights at 60 ticks/s and sends the big screen 30 frames/s. */
 export const FIGHT_TICK_HZ = 60;
-export const FIGHT_FRAME_HZ = 30;
+/** Fight frames sent to the big screen per second (60 = every tick, the least buffering). */
+export const FIGHT_FRAME_HZ = 60;
 /** Round length once the 3-2-1 countdown is over. */
 export const FIGHT_TIME_S = 90;
 /** The arena in big-screen pixels: x runs 0..width, heights are measured up from the floor. */
@@ -197,18 +199,29 @@ export const surveySubmissionSchema = z.object({
   madeUp: z.boolean().optional(),
 });
 
+export const ROOM_LANGUAGES = ['en', 'ru'] as const;
+export type RoomLanguage = (typeof ROOM_LANGUAGES)[number];
+
 /**
- * Host settings. The roast level can only change in the lobby; the room Settings
- * (PC controls, pause) can change any time. Send only what changes.
+ * Lag evening-out caps the host can pick (ms). 0 = off: every press lands as soon as it arrives.
+ * Higher is fairer between a near and a far player, but the near player's presses feel slower.
  */
+export const EVEN_OUT_CHOICES = [0, 50, 100, 200] as const;
+export type EvenOutMs = (typeof EVEN_OUT_CHOICES)[number];
+export const DEFAULT_EVEN_OUT_MS: EvenOutMs = 100;
+
+/** The roast level and language can change in the lobby. PC controls and pause can change at any time. */
 export const hostSettingsSchema = z.object({
   spice: z.enum(SPICE_LEVELS).optional(),
+  language: z.enum(ROOM_LANGUAGES).optional(),
   /** Settings (stage 11): PC players may play with a gamepad on the PC play page. */
   gamepad: z.boolean().optional(),
   /** Settings (stage 11): PC players may play with the keyboard. */
   keyboard: z.boolean().optional(),
   /** Settings (stage 12): "Too fast for you buddy? (Enable Pause)". Anyone may pause a live fight. */
   pause: z.boolean().optional(),
+  /** Ping settings: the most a fighter's presses may be held back to even out lag (ms, 0 = off). */
+  evenOut: z.union([z.literal(0), z.literal(50), z.literal(100), z.literal(200)]).optional(),
 });
 export type HostSettingsInput = z.input<typeof hostSettingsSchema>;
 
@@ -359,10 +372,13 @@ export interface RoomState {
   tournament: TournamentView | null;
   /** How spicy the roast survey gets (host's lobby setting). */
   spice: SpiceLevel;
+  language: RoomLanguage;
   /** Settings: which PC controls are allowed on the PC play page (stage 11). */
   controls: RoomControls;
   /** Settings: "Too fast for you buddy? (Enable Pause)" (stage 12). */
   pauseEnabled: boolean;
+  /** Settings (ping): the most presses are held back to even out lag, in ms (0 = off). */
+  evenOutMs: EvenOutMs;
   /** The live fight is paused (stage 12), else null. */
   pause: PauseView | null;
   /** Round 2 only: 'writing' while the AI still writes questions for someone, then 'answering'. */
@@ -474,6 +490,10 @@ export interface FighterFrame {
   held: FightButton[];
   /** Measured round trip to this fighter's phone in ms, null until known. */
   ping: number | null;
+  /** Extra delay (ms) added to this fighter's presses to even out lag. */
+  delay: number;
+  /** How their presses reach the host: through the internet tunnel, or directly (same Wi-Fi). */
+  via: 'tunnel' | 'direct' | null;
   /** Statuses, size, stealth, shield (stage 8 abilities). */
   ex: FighterExtras;
 }
@@ -629,7 +649,7 @@ export interface PlayerJoined {
 
 export interface ClientToServerEvents {
   'host:create': (ack: Ack<HostCreated>) => void;
-  'host:resume': (input: HostResumeInput, ack: Ack<HostCreated>) => void;
+  'host:resume': (input: HostResumeInput, ack: Ack<HostCreated & { recovered?: boolean }>) => void;
   'host:start': (ack: Ack) => void;
   'host:skip': (ack: Ack) => void;
   'host:kick': (input: { playerId: string }, ack: Ack) => void;

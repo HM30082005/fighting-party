@@ -1,10 +1,11 @@
+import { describeRussianAbility, localizeLibraryAbility } from './localization.ts';
 /**
  * Hand-made abilities built from the catalogue. Until stage 9 writes abilities from the survey
  * stories, the blind draft deals kits from this list (balanced to rolled roles), and the fuzz
  * test and stage 9 fallback can use them too. Most lean on buffs, debuffs and control: Michael
  * wants those in every game.
  */
-import { DRAFT_OFFERED, ROLE_BANDS, type Ability, type AbilityInput, type AbilityRole, type StubCard } from '@fp/shared';
+import { DRAFT_OFFERED, ROLE_BANDS, type Ability, type AbilityInput, type AbilityRole, type StubCard, type RoomLanguage } from '@fp/shared';
 import { describeAbility } from './describe.ts';
 import { checkKit, kitLinks } from './kit.ts';
 import { mustParse } from './parse.ts';
@@ -111,16 +112,16 @@ export interface DraftEntry {
   score: number;
 }
 
-export function cardFor(a: Ability, id: number): StubCard {
+export function cardFor(a: Ability, id: number, language: RoomLanguage = 'en'): StubCard {
   const type = a.hint.type[0]!.toUpperCase() + a.hint.type.slice(1) + '?';
-  return { id, name: a.name, type, cooldown: a.cooldown, hint: a.hint.vague, description: describeAbility(a), activation: a.activation };
+  return { id, name: a.name, type, cooldown: a.cooldown, hint: a.hint.vague, description: language === 'ru' ? describeRussianAbility(a) : describeAbility(a), activation: a.activation };
 }
 
 /**
  * Deals a kit of 5 from the library: roll the roles, find 5 abilities that make a legal kit
  * (synergy and anti-synergy pair), then balance each one into its rolled band.
  */
-export function libraryKit(random: () => number, count = DRAFT_OFFERED): DraftEntry[] {
+export function libraryKit(random: () => number, count = DRAFT_OFFERED, language: RoomLanguage = 'en'): DraftEntry[] {
   const roles = rollKitRoles(random, count);
   const { synergy, antiSynergy } = libraryPairs();
   const ultimates = (k: Ability[]) => k.filter((a) => a.activation === 'ultimate').length;
@@ -146,8 +147,8 @@ export function libraryKit(random: () => number, count = DRAFT_OFFERED): DraftEn
   }
   return pick.map((a, i) => {
     const role = roles[i]!;
-    const bal = balanceToRole(a, role);
-    return { card: cardFor(bal.ability, i), ability: bal.ability, role, score: bal.score };
+    const bal = balanceToRole(language === 'ru' ? localizeLibraryAbility(a) : a, role);
+    return { card: cardFor(bal.ability, i, language), ability: bal.ability, role, score: bal.score };
   });
 }
 

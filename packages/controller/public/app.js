@@ -1,3 +1,4 @@
+import { language, localizeStatic, setLanguage, t as tr } from '/i18n.js';
 // Phone controller: one screen per round, the landscape gamepad for fights, and automatic rejoin.
 import { getMoveMode, glyphFor, mountGamepad, setMoveMode } from './gamepad.js';
 import * as haptics from './haptics.js';
@@ -25,6 +26,9 @@ const socket = io({
   reconnectionDelay: 300,
   reconnectionDelayMax: 2000,
   timeout: 8000,
+  // Straight to a websocket (no slow polling start); falls back to polling if a network blocks it.
+  transports: ['websocket', 'polling'],
+  tryAllTransports: true,
 });
 
 window.__fp = { socket }; // handy when debugging from the browser console
@@ -38,7 +42,7 @@ const session = () => store.get('fp-session');
 
 function emit(event, ...args) {
   return new Promise((resolve) =>
-    socket.timeout(8000).emit(event, ...args, (err, res) => resolve(err ? { ok: false, error: 'No answer from the host. Check your connection.' } : res)),
+    socket.timeout(8000).emit(event, ...args, (err, res) => resolve(err ? { ok: false, error: tr("No answer from the host. Check your connection.") } : res)),
   );
 }
 
@@ -101,7 +105,7 @@ socket.on('disconnect', () => {
   rtt = null;
   paintNet();
 });
-socket.io.on('reconnect_attempt', (n) => ($('#offlineWhy').textContent = n > 3 ? `Try ${n}. Is the host's laptop still on?` : ''));
+socket.io.on('reconnect_attempt', (n) => ($('#offlineWhy').textContent = n > 3 ? `${tr("Try ")}${n}${tr(". Is the host's laptop still on?")}` : ''));
 // Back from a locked screen: reconnect now instead of waiting for the backoff timer.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
@@ -114,6 +118,7 @@ addEventListener('online', () => !socket.connected && socket.connect());
 
 socket.on('room:state', (s) => {
   pub = s;
+  setLanguage(s.language);
   render();
 });
 socket.on('player:private', (p) => {
@@ -121,15 +126,15 @@ socket.on('player:private', (p) => {
   render();
 });
 socket.on('fight:hit', (h) => haptics.hit(h.damage, h.blocked));
-socket.on('session:replaced', () => leaveGame('You opened the game on another tab or phone.', false));
-socket.on('player:kicked', () => { store.del('fp-session'); leaveGame('The host removed you from the room.'); });
+socket.on('session:replaced', () => leaveGame(tr("You opened the game on another tab or phone."), false));
+socket.on('player:kicked', () => { store.del('fp-session'); leaveGame(tr("The host removed you from the room.")); });
 socket.on('room:closed', (why) => { store.del('fp-session'); leaveGame(why); });
 
 function leaveGame(msg, clear = true) {
   joined = false;
   me = null;
   pub = null;
-  joinMessage = msg || '';
+  joinMessage = tr(msg || '');
   if (clear) store.del('fp-session');
   render();
 }
@@ -184,12 +189,12 @@ function screenKey() {
 
 const SCREENS = {
   join: joinScreen,
-  loading: () => portrait('<p class="muted center">Joining…</p>'),
+  loading: () => portrait(`<p class="muted center">${tr("Joining…")}</p>`),
   lobby: lobbyScreen,
   create: createScreen,
   'create-done': createDoneScreen,
   'create-working': createWorkingScreen,
-  'survey-writing': () => portrait(`<div class="panel center"><div class="big-emoji">🤔</div><h2>Thinking up questions…</h2><p class="muted">The AI is writing questions about ${me.survey ? `<b style="color:${esc(colorOf(me.survey.targetId))}">${esc(me.survey.targetName)}</b>` : 'your friend'}. Start remembering their worst stories.</p></div>`),
+  'survey-writing': () => portrait(`<div class="panel center"><div class="big-emoji">🤔</div><h2>${tr("Thinking up questions…")}</h2><p class="muted">${tr("The AI is writing questions about")} ${me.survey ? `<b style="color:${esc(colorOf(me.survey.targetId))}">${esc(me.survey.targetName)}</b>` : tr("your friend")}${tr(". Start remembering their worst stories.")}</p></div>`),
   'survey-done': surveyDoneScreen,
   draft: draftScreen,
   'draft-writing': draftWritingScreen,
@@ -200,11 +205,12 @@ const SCREENS = {
 
 function render() {
   const key = screenKey();
-  if (!screen || screen.key !== key) {
+  const locale = language();
+  if (!screen || screen.key !== key || screen.locale !== locale) {
     screen?.unmount?.();
     app.innerHTML = '';
     const make = SCREENS[key] ?? (key.startsWith('survey-') ? surveyScreen : key.startsWith('fight-') ? fightScreen : key.startsWith('ready-') ? readyScreen : null);
-    screen = { key, ...(make ? make() ?? {} : {}) };
+    screen = { key, locale, ...(make ? make() ?? {} : {}) };
     window.scrollTo(0, 0);
   }
   screen.update?.();
@@ -220,10 +226,13 @@ function render() {
 const learnFab = document.createElement('button');
 learnFab.id = 'learnFab';
 learnFab.type = 'button';
-learnFab.textContent = '📖 Learn';
-learnFab.setAttribute('aria-label', 'Learn: every effect in the game and how they interact');
+learnFab.dataset.roomText = '📖 Learn';
+learnFab.dataset.roomAriaLabel = 'Learn: every effect in the game and how they interact';
 learnFab.onclick = () => openLearn();
 document.body.appendChild(learnFab);
+document.addEventListener('roomlanguagechange', () => localizeStatic(document));
+localizeStatic(document);
+let joinDraft = null;
 
 /** A fight is on right now (anyone's). */
 function liveFight() {
@@ -286,20 +295,20 @@ function paintHeader() {
   if (!$('#hdrName') || !me || !pub) return paintNet();
   $('#hdrName').textContent = me.name;
   $('#hdrDot').style.background = self()?.color ?? '#888';
-  $('#hdrRound').textContent = `${ROUND_LABEL[pub.phase]} · ${pub.code}`;
+  $('#hdrRound').textContent = `${tr(ROUND_LABEL[pub.phase])} · ${pub.code}`;
   paintNet();
 }
 
 function paintNet() {
   const el = $('#hdrNet');
   if (!el) return;
-  el.textContent = !socket.connected ? '● offline' : rtt == null ? '● connected' : `● ${rtt} ms`;
+  el.textContent = !socket.connected ? tr('● offline') : rtt == null ? tr('● connected') : `● ${rtt}${tr(" ms")}`;
   el.classList.toggle('bad', !socket.connected || (rtt ?? 0) > 300);
 }
 
 function tickTimer() {
   const left = pub?.deadline ? Math.max(0, Math.ceil((pub.deadline - serverNow()) / 1000)) : null;
-  const text = left == null ? '' : left >= 60 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : `${left}s`;
+  const text = left == null ? '' : left >= 60 ? `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : `${left}${tr("s")}`;
   if (screen?.timer) screen.timer(text, left != null && left <= 10);
   const t = $('#hdrTimer');
   if (t) {
@@ -311,7 +320,7 @@ setInterval(tickTimer, 250);
 
 function showError(res) {
   const el = $('#err');
-  if (el) el.textContent = res.ok ? '' : res.error;
+  if (el) el.textContent = res.ok ? '' : tr(res.error);
   return res.ok;
 }
 
@@ -326,20 +335,21 @@ function joinScreen() {
   app.innerHTML = `
     <h1>Party Fighter</h1>
     <div class="panel">
-      <label class="field" for="room">Room code</label>
+      <label class="field" for="room">${tr("Room code")}</label>
       <input type="text" id="room" class="code-input" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="ABCD" />
-      <label class="field" for="name">Your name</label>
-      <input type="text" id="name" maxlength="16" autocomplete="nickname" placeholder="Name" />
-      <label class="field">Colour</label>
+      <label class="field" for="name">${tr("Your name")}</label>
+      <input type="text" id="name" maxlength="16" autocomplete="nickname" placeholder="${tr("Name")}" />
+      <label class="field">${tr("Colour")}</label>
       <div class="swatches" id="swatches"></div>
       <div style="height:18px"></div>
-      <button class="wide" id="join">Join</button>
+      <button class="wide" id="join">${tr("Join")}</button>
       <div class="error" id="err">${esc(joinMessage)}</div>
     </div>
-    <p class="muted small center">Tip: keep this page open. If your screen locks, you'll jump straight back in.</p>`;
+    <p class="muted small center">${tr("Tip: keep this page open. If your screen locks, you'll jump straight back in.")}</p>`;
   const room = $('#room');
-  room.value = urlRoom || s?.roomCode || '';
-  $('#name').value = store.get('fp-name') || '';
+  room.value = joinDraft?.code ?? (urlRoom || s?.roomCode || '');
+  $('#name').value = joinDraft?.name ?? store.get('fp-name') ?? '';
+  joinDraft = null;
   let color = store.get('fp-color');
   let info = null;
 
@@ -349,8 +359,15 @@ function joinScreen() {
     if (code.length === 4) {
       try {
         const r = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
-        info = r.ok ? await r.json() : null;
-        $('#err').textContent = r.ok ? (info.phase !== 'lobby' ? 'That game has already started. Wait for the next one!' : '') : `No room with code ${code}. Check the big screen!`;
+        const next = r.ok ? await r.json() : null;
+        if (!room.isConnected || room.value !== code) return;
+        info = next;
+        if (info?.language && setLanguage(info.language)) {
+          joinDraft = { code, name: $('#name').value };
+          render();
+          return;
+        }
+        $('#err').textContent = r.ok ? (info.phase !== 'lobby' ? tr("That game has already started. Wait for the next one!") : '') : `${tr("No room with code ")}${code}${tr(". Check the big screen!")}`;
       } catch { /* offline: the join call will say so */ }
     }
     paintSwatches();
@@ -360,7 +377,7 @@ function joinScreen() {
     const taken = new Set(info?.taken ?? []);
     if (!color || taken.has(color.toLowerCase())) color = colors.find((c) => !taken.has(c.toLowerCase()));
     $('#swatches').innerHTML = colors.map((c) => `<button class="swatch ${c === color ? 'sel' : ''} ${taken.has(c.toLowerCase()) ? 'taken' : ''}"
-      style="background:${c}" data-c="${c}" aria-label="colour ${c}" ${taken.has(c.toLowerCase()) ? 'disabled' : ''}></button>`).join('');
+      style="background:${c}" data-c="${c}" aria-label="${tr("colour ")}${c}" ${taken.has(c.toLowerCase()) ? 'disabled' : ''}></button>`).join('');
     app.querySelectorAll('[data-c]').forEach((b) => (b.onclick = () => { color = b.dataset.c; paintSwatches(); }));
   }
   room.addEventListener('input', () => {
@@ -372,13 +389,13 @@ function joinScreen() {
 
   $('#join').onclick = async () => {
     const name = $('#name').value.trim();
-    if (!name) return ($('#err').textContent = 'Type your name first.');
+    if (!name) return ($('#err').textContent = tr("Type your name first."));
     store.set('fp-name', name);
     store.set('fp-color', color);
     $('#join').disabled = true;
     const res = await emit('player:join', { roomCode: room.value.trim().toUpperCase(), name, color });
     $('#join').disabled = false;
-    if (!res.ok) return ($('#err').textContent = res.error);
+    if (!res.ok) return ($('#err').textContent = tr(res.error));
     store.set('fp-session', { roomCode: res.roomCode, sessionToken: res.sessionToken });
     joined = true;
     joinMessage = '';
@@ -390,8 +407,8 @@ function joinScreen() {
 // --- Movement setting: D-pad or floating joystick (remembered on this phone) ----
 
 function movePanel() {
-  return `<div class="panel"><h3>Fight controls</h3>
-    <div class="move-pick"><button class="secondary" data-m="dpad">✚ D-pad</button><button class="secondary" data-m="stick">🕹 Joystick</button></div>
+  return `<div class="panel"><h3>${tr("Fight controls")}</h3>
+    <div class="move-pick"><button class="secondary" data-m="dpad">${tr("✚ D-pad")}</button><button class="secondary" data-m="stick">${tr("🕹 Joystick")}</button></div>
     <p class="muted small" id="moveHelp"></p></div>`;
 }
 function bindMovePanel() {
@@ -400,8 +417,8 @@ function bindMovePanel() {
     document.querySelectorAll('.move-pick button').forEach((b) => b.classList.toggle('sel', b.dataset.m === mode));
     const help = $('#moveHelp');
     if (help) help.textContent = mode === 'stick'
-      ? 'Put your left thumb anywhere on the left side and slide: sideways walks, up jumps, down crouches.'
-      : 'Four arrows under your left thumb. Slide between them for diagonals.';
+      ? tr("Put your left thumb anywhere on the left side and slide: sideways walks, up jumps, down crouches.")
+      : tr("Four arrows under your left thumb. Slide between them for diagonals.");
   };
   document.querySelectorAll('.move-pick button').forEach((b) => (b.onclick = () => { setMoveMode(b.dataset.m); paintPick(); }));
   paintPick();
@@ -411,11 +428,11 @@ function bindMovePanel() {
 
 function lobbyScreen() {
   portrait(`
-    <div class="panel center" id="youCard"><div class="big-emoji">🥊</div><h2>You're in!</h2><p class="muted" id="lobbyMsg"></p>
-      <button class="wide" id="vipStart" hidden>Everybody's in!</button></div>
-    <div class="panel"><h3>Players <span class="muted" id="count"></span></h3><div class="players" id="players"></div></div>
+    <div class="panel center" id="youCard"><div class="big-emoji">🥊</div><h2>${tr("You're in!")}</h2><p class="muted" id="lobbyMsg"></p>
+      <button class="wide" id="vipStart" hidden>${tr("Everybody's in!")}</button></div>
+    <div class="panel"><h3>${tr("Players")} <span class="muted" id="count"></span></h3><div class="players" id="players"></div></div>
     ${movePanel()}
-    <button class="secondary wide" id="leave">Leave room</button>`);
+    <button class="secondary wide" id="leave">${tr("Leave room")}</button>`);
   bindMovePanel();
   $('#vipStart').onclick = async () => showError(await emit('player:start'));
   $('#leave').onclick = async () => {
@@ -429,8 +446,8 @@ function lobbyScreen() {
       $('#vipStart').hidden = !vip;
       $('#vipStart').disabled = !enough;
       $('#lobbyMsg').textContent = vip
-        ? enough ? "You're the VIP: start when everyone is in." : "You're the VIP. Waiting for at least one more player…"
-        : 'Waiting for the VIP or the host to start…';
+        ? enough ? tr("You're the VIP: start when everyone is in.") : tr("You're the VIP. Waiting for at least one more player…")
+        : tr("Waiting for the VIP or the host to start…");
       $('#youCard').style.borderTop = `6px solid ${self()?.color ?? '#888'}`;
       $('#count').textContent = `(${pub.players.length}/8)`;
       $('#players').innerHTML = pub.players.map((p) => `<span class="chip ${p.connected ? '' : 'off'}"><span class="dot" style="background:${esc(p.color)}"></span>${esc(p.name)}${p.isVip ? ' <span class="badge gold">VIP</span>' : ''}${p.bot ? ` <span class="badge">🤖 ${esc(p.bot)}</span>` : ''}</span>`).join('');
@@ -471,7 +488,7 @@ function shrinkPhoto(file) {
       URL.revokeObjectURL(img.src);
       resolve(c.toDataURL('image/jpeg', 0.85));
     };
-    img.onerror = () => reject(new Error("Couldn't read that photo. Try a JPEG or PNG."));
+    img.onerror = () => reject(new Error(tr("Couldn't read that photo. Try a JPEG or PNG.")));
     img.src = URL.createObjectURL(file);
   });
 }
@@ -498,8 +515,8 @@ function photoPicker(onSent) {
 
 const PHOTO_BUTTONS = `
   <div class="photo-btns">
-    <button id="takePhoto">📷 Take photo</button>
-    <button id="uploadPhoto" class="secondary">🖼️ Upload</button>
+    <button id="takePhoto">${tr("📷 Take photo")}</button>
+    <button id="uploadPhoto" class="secondary">${tr("🖼️ Upload")}</button>
   </div>
   <input type="file" id="cam" accept="image/*" capture="user" hidden />
   <input type="file" id="file" accept="image/*" hidden />`;
@@ -508,22 +525,22 @@ function createScreen() {
   const had = !!self()?.look;
   portrait(`
     <div class="panel">
-      <h2>Make your fighter</h2>
-      <p class="muted">Take or pick a photo of yourself (or anything with arms and legs). Full body is best. The AI turns it into your pixel fighter.</p>
+      <h2>${tr("Make your fighter")}</h2>
+      <p class="muted">${tr("Take or pick a photo of yourself (or anything with arms and legs). Full body is best. The AI turns it into your pixel fighter.")}</p>
       <p class="warn" id="rejected" hidden></p>
       ${PHOTO_BUTTONS}
       <div style="height:12px"></div>
-      ${had ? '<button class="wide" id="keep">Keep my fighter from last game</button><div style="height:10px"></div>' : ''}
-      <button class="secondary wide" id="random">🎲 Surprise me (random fighter)</button>
-      <p class="muted small">Your photo goes only to the host's computer and its AI. It isn't saved.</p>
+      ${had ? `<button class="wide" id="keep">${tr("Keep my fighter from last game")}</button><div style="height:10px"></div>` : ''}
+      <button class="secondary wide" id="random">${tr("🎲 Surprise me (random fighter)")}</button>
+      <p class="muted small">${tr("Your photo goes only to the host's computer and its AI. It isn't saved.")}</p>
     </div>
     <div class="panel">
-      <h3>Saved fighters</h3>
-      <p class="muted small">Play a fighter saved after an earlier game: same look and the same 5 abilities, and nobody gets asked about you this round.</p>
-      <button class="secondary wide" id="loadSaved">📂 Load saved fighter</button>
+      <h3>${tr("Saved fighters")}</h3>
+      <p class="muted small">${tr("Play a fighter saved after an earlier game: same look and the same 5 abilities, and nobody gets asked about you this round.")}</p>
+      <button class="secondary wide" id="loadSaved">${tr("📂 Load saved fighter")}</button>
       <div id="savedList"></div>
       <div style="height:10px"></div>
-      <button class="secondary wide" id="loadFile">📄 Load from a file</button>
+      <button class="secondary wide" id="loadFile">${tr("📄 Load from a file")}</button>
       <input type="file" id="presetFile" accept=".json,application/json,text/plain" hidden />
     </div>`);
   photoPicker();
@@ -535,7 +552,7 @@ function createScreen() {
     const f = $('#presetFile').files?.[0];
     $('#presetFile').value = '';
     if (!f) return;
-    if (f.size > 400_000) return showError({ ok: false, error: 'That file is too big to be a saved fighter.' });
+    if (f.size > 400_000) return showError({ ok: false, error: tr("That file is too big to be a saved fighter.") });
     submit('create', { kind: 'file', file: await f.text() });
   };
   return {
@@ -543,25 +560,25 @@ function createScreen() {
       const r = $('#rejected');
       const bad = me.create?.status === 'rejected';
       r.hidden = !bad;
-      if (bad) r.textContent = `${me.create.message} Try another photo.`;
+      if (bad) r.textContent = `${tr(me.create.message)}${tr(" Try another photo.")}`;
     },
   };
 }
 
 /** The host's saved fighters, each with a Play button. */
 async function savedList(el) {
-  el.innerHTML = '<p class="muted small center">Loading…</p>';
+  el.innerHTML = `<p class="muted small center">${tr("Loading…")}</p>`;
   const res = await emit('player:presets');
   if (!showError(res)) return (el.innerHTML = '');
   if (!res.presets.length) {
-    el.innerHTML = '<p class="muted small center">No saved fighters on this host yet. Save yours after a game!</p>';
+    el.innerHTML = `<p class="muted small center">${tr("No saved fighters on this host yet. Save yours after a game!")}</p>`;
     return;
   }
   el.innerHTML = res.presets.map((p) => `
     <div class="saved ${p.taken ? 'taken' : ''}">
       <canvas width="72" height="99" class="pixel" data-look="${p.id}"></canvas>
       <div class="body"><b>${esc(p.name)}</b><div class="muted small">${p.abilities.map(esc).join(' · ')}</div></div>
-      <button data-play="${p.id}" ${p.taken ? 'disabled' : ''}>${p.taken ? 'Taken' : 'Play'}</button>
+      <button data-play="${p.id}" ${p.taken ? 'disabled' : ''}>${p.taken ? tr("Taken") : tr("Play")}</button>
     </div>`).join('');
   for (const p of res.presets) {
     const c = el.querySelector(`[data-look="${p.id}"]`);
@@ -574,32 +591,32 @@ function createWorkingScreen() {
   portrait(`
     <div class="panel center">
       <div class="spinner big"></div>
-      <h2>Drawing your fighter…</h2>
+      <h2>${tr("Drawing your fighter…")}</h2>
       <p class="muted" id="progress"></p>
-      <p class="muted small">This takes about half a minute.</p>
+      <p class="muted small">${tr("This takes about half a minute.")}</p>
     </div>`);
-  return { update() { $('#progress').textContent = me.create?.message ?? ''; } };
+  return { update() { $('#progress').textContent = tr(me.create?.message ?? ''); } };
 }
 
 function createDoneScreen() {
   portrait(`
     <div class="panel fighter-card">
-      <h2>Fighter ready!</h2>
+      <h2>${tr("Fighter ready!")}</h2>
       <canvas id="fighter" width="192" height="264" class="pixel"></canvas>
       <p class="center" id="sig"></p>
       <p class="muted center small" id="vibe"></p>
       <p class="warn" id="rejected" hidden></p>
-      <p class="muted center small">Not you? Try another photo:</p>
+      <p class="muted center small">${tr("Not you? Try another photo:")}</p>
       ${PHOTO_BUTTONS}
     </div>
-    <p class="muted center">Waiting for everyone else…</p>`);
+    <p class="muted center">${tr("Waiting for everyone else…")}</p>`);
   photoPicker();
   const stop = fighterShow($('#fighter'), () => self()?.look);
   return {
     update() {
       const look = self()?.look;
-      $('#sig').textContent = look?.signature && look.signature !== 'a mystery fighter' ? look.signature : 'A mystery fighter!';
-      $('#vibe').textContent = me.create?.vibe ? `“${me.create.vibe}”` : '';
+      $('#sig').textContent = look?.signature && look.signature !== 'a mystery fighter' ? look.signature : tr("A mystery fighter!");
+      $('#vibe').textContent = me.create?.vibe ? `“${tr(me.create.vibe)}”` : '';
     },
     unmount: stop,
   };
@@ -611,18 +628,18 @@ function createDoneScreen() {
 function answerHtml(sv, i) {
   const made = sv.invented?.[i];
   return `<div class="answer ${made ? 'made' : ''}">
-    <div class="small muted">${made ? '🎲 The AI made up' : 'You wrote'} · ${esc(sv.questions[i])}</div>
+    <div class="small muted">${made ? tr("🎲 The AI made up") : tr("You wrote")} · ${esc(sv.questions[i])}</div>
     <div>${esc(sv.answers[i] ?? '')}</div>
   </div>`;
 }
 
 function surveyDoneScreen() {
-  portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>All done!</h2><p class="muted">Waiting for everyone else to finish roasting.</p></div>
+  portrait(`<div class="panel center"><div class="big-emoji">✍️</div><h2>${tr("All done!")}</h2><p class="muted">${tr("Waiting for everyone else to finish roasting.")}</p></div>
     <div class="panel" id="recap"></div>`);
   const update = () => {
     const sv = me.survey;
     if (!sv) return;
-    $('#recap').innerHTML = `<p class="muted">Your answers about <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b></p>` + sv.answers.map((_, i) => answerHtml(sv, i)).join('');
+    $('#recap').innerHTML = `<p class="muted">${tr("Your answers about")} <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b></p>` + sv.answers.map((_, i) => answerHtml(sv, i)).join('');
   };
   update();
   return { update };
@@ -634,15 +651,15 @@ function surveyScreen() {
   portrait(`
     <div id="lastMade"></div>
     <div class="panel">
-      <p class="muted">You're writing about <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b> · question ${idx + 1} of ${sv.questions.length}</p>
-      ${sv.categories?.[idx] ? `<span class="chip cat">${esc(sv.categories[idx])}</span>` : ''}
+      <p class="muted">${tr("You're writing about")} <b style="color:${esc(colorOf(sv.targetId))}">${esc(sv.targetName)}</b> ${tr("· question")} ${idx + 1}${tr(" of ")}${sv.questions.length}</p>
+      ${sv.categories?.[idx] ? `<span class="chip cat">${esc(tr(sv.categories[idx]))}</span>` : ''}
       <h2>${esc(sv.questions[idx])}</h2>
-      <textarea id="answer" rows="4" maxlength="280" placeholder="Tell us the story…"></textarea>
-      <div class="spread small muted"><span>Real stories work best. Only you and the AI see who wrote it.</span><span id="chars">0/280</span></div>
+      <textarea id="answer" rows="4" maxlength="280" placeholder="${tr("Tell us the story…")}"></textarea>
+      <div class="spread small muted"><span>${tr("Real stories work best. Only you and the AI see who wrote it.")}</span><span id="chars">0/280</span></div>
       <div style="height:10px"></div>
       <div class="row" style="flex-wrap:nowrap">
-        <button class="secondary" id="madeUp" style="flex:1">🎲 Make something up</button>
-        <button id="send" style="flex:1">Send</button>
+        <button class="secondary" id="madeUp" style="flex:1">${tr("🎲 Make something up")}</button>
+        <button id="send" style="flex:1">${tr("Send")}</button>
       </div>
     </div>`);
   const box = $('#answer');
@@ -659,7 +676,7 @@ function surveyScreen() {
     else $('#madeUp').disabled = $('#send').disabled = false;
   };
   $('#send').onclick = async () => {
-    if (!box.value.trim()) return ($('#err').textContent = 'Write something, or tap "Make something up".');
+    if (!box.value.trim()) return ($('#err').textContent = tr("Write something, or tap \"Make something up\"."));
     $('#send').disabled = true;
     const ok = await submit('survey', { questionIndex: idx, answer: box.value });
     if (ok) sessionStorage.removeItem(draftKey);
@@ -683,14 +700,14 @@ const ACTIVATION_LABEL = { charge: '✊ hold to charge', toggle: '🔁 on/off', 
 const cardIcon = (c) => (c.icon ? `<img class="px-icon" alt="" src="${gridDataUrl(c.icon, 3)}">` : glyphFor(c.type));
 
 function draftWritingScreen() {
-  portrait(`<div class="panel center"><div class="big-emoji">🧪</div><h2>Brewing your abilities…</h2>
-    <p class="muted">The AI is turning what your friends said about you into 5 secret abilities. You'll pick 3 of them blind.</p>
+  portrait(`<div class="panel center"><div class="big-emoji">🧪</div><h2>${tr("Brewing your abilities…")}</h2>
+    <p class="muted">${tr("The AI is turning what your friends said about you into 5 secret abilities. You'll pick 3 of them blind.")}</p>
     <p class="muted small" id="draftWho"></p></div>`);
   return {
     update() {
       const ready = pub?.kitsReady?.length ?? 0;
       const el = $('#draftWho');
-      if (el) el.textContent = ready ? `${ready} of ${pub.players.length} fighters ready` : '';
+      if (el) el.textContent = ready ? `${ready}${tr(" of ")}${pub.players.length}${tr(" fighters ready")}` : '';
     },
   };
 }
@@ -699,17 +716,17 @@ function draftScreen() {
   // A saved fighter starts with last game's 3 picks selected.
   const picks = new Set(me.draft.suggested ?? []);
   portrait(`
-    <h2>Pick 3 of 5</h2>
-    <p class="muted">${me.draft.suggested ? 'Your saved fighter: last game\'s 3 are picked. Lock in, or swap some.' : 'You only get hints. The full ability is revealed the first time you use it.'}</p>
+    <h2>${tr("Pick 3 of 5")}</h2>
+    <p class="muted">${me.draft.suggested ? tr("Your saved fighter: last game's 3 are picked. Lock in, or swap some.") : tr("You only get hints. The full ability is revealed the first time you use it.")}</p>
     <div id="cards"></div>
     <div style="height:8px"></div>
-    <button class="wide" id="lock" disabled>Lock in (0/3)</button>`);
+    <button class="wide" id="lock" disabled>${tr("Lock in (0/3)")}</button>`);
   const paint = () => {
     $('#cards').innerHTML = me.draft.cards.map((c) => `
       <div class="card ${picks.has(c.id) ? 'picked' : ''}" data-card="${c.id}" role="button">
         <div class="icon">${cardIcon(c)}</div>
         <div class="body"><div class="name">${esc(c.name)}</div>
-          <div class="row small"><span class="badge">${esc(c.type)}</span><span class="badge">⏱ ${c.cooldown}s</span>${c.activation && c.activation !== 'tap' ? `<span class="badge">${esc(ACTIVATION_LABEL[c.activation] ?? c.activation)}</span>` : ''}</div>
+          <div class="row small"><span class="badge">${esc(tr(c.type))}</span><span class="badge">⏱ ${c.cooldown}${tr("s")}</span>${c.activation && c.activation !== 'tap' ? `<span class="badge">${esc(tr(ACTIVATION_LABEL[c.activation] ?? c.activation))}</span>` : ''}</div>
           <div class="muted small">${esc(c.hint)}</div></div>
         <div class="check">${picks.has(c.id) ? '✅' : ''}</div>
       </div>`).join('');
@@ -720,7 +737,7 @@ function draftScreen() {
       paint();
     }));
     $('#lock').disabled = picks.size !== 3;
-    $('#lock').textContent = `Lock in (${picks.size}/3)`;
+    $('#lock').textContent = `${tr("Lock in (")}${picks.size}/3)`;
   };
   paint();
   $('#lock').onclick = () => submit('draft', { picks: [...picks] });
@@ -737,9 +754,9 @@ function draftScreen() {
 function draftLockedScreen() {
   const d = me.draft;
   portrait(`
-    <h2>Locked in!</h2>
+    <h2>${tr("Locked in!")}</h2>
     ${d.picks.map((i) => `<div class="card picked"><div class="icon">${cardIcon(d.cards[i])}</div><div class="body"><div class="name">${esc(d.cards[i].name)}</div><div class="muted small">${esc(d.cards[i].hint)}</div></div></div>`).join('')}
-    <p class="muted center">Waiting for everyone else…</p>`);
+    <p class="muted center">${tr("Waiting for everyone else…")}</p>`);
 }
 
 // --- Round 4: tournament ------------------------------------------------------
@@ -752,10 +769,10 @@ const pcAllowed = () => !!(pub?.controls?.gamepad || pub?.controls?.keyboard);
 function pcPanel() {
   if (!onComputer() || !pcAllowed()) return '';
   const c = pub.controls;
-  const what = c.gamepad && c.keyboard ? 'a gamepad or the keyboard' : c.gamepad ? 'a gamepad' : 'the keyboard';
-  return `<div class="panel pc-panel"><h3>🖥 On a computer?</h3>
-    <p class="small">Open the <b>PC play page</b>: it shows the fights live and you play with ${what}. Keep it in front while you fight.</p>
-    <button class="wide" id="openPc">Open the PC play page</button></div>`;
+  const what = c.gamepad && c.keyboard ? tr("a gamepad or the keyboard") : c.gamepad ? tr("a gamepad") : tr("the keyboard");
+  return `<div class="panel pc-panel"><h3>${tr("🖥 On a computer?")}</h3>
+    <p class="small">${tr("Open the")} <b>${tr("PC play page")}</b>${tr(": it shows the fights live and you play with")} ${what}. Keep it in front while you fight.</p>
+    <button class="wide" id="openPc">${tr("Open the PC play page")}</button></div>`;
 }
 function bindPcPanel() {
   const b = $('#openPc');
@@ -766,10 +783,10 @@ function readyScreen() {
   portrait(`
     ${pcPanel()}
     <div class="panel center">
-      <div class="round">Your fight</div>
-      <div class="vs" style="margin:14px 0"><h2 style="color:${esc(self()?.color)}">${esc(me.name)}</h2><b>VS</b><h2 id="foe"></h2></div>
-      <p>📱↪️ Turn your phone sideways and get your thumbs ready.</p>
-      <button class="wide" id="ready">I'm ready!</button>
+      <div class="round">${tr("Your fight")}</div>
+      <div class="vs" style="margin:14px 0"><h2 style="color:${esc(self()?.color)}">${esc(me.name)}</h2><b>${tr("VS")}</b><h2 id="foe"></h2></div>
+      <p>${tr("📱↪️ Turn your phone sideways and get your thumbs ready.")}</p>
+      <button class="wide" id="ready">${tr("I'm ready!")}</button>
       <p class="muted small" id="readyMsg"></p>
     </div>
     ${movePanel()}
@@ -785,7 +802,7 @@ function readyScreen() {
   return {
     update() {
       $('#ready').hidden = me.match?.ready;
-      $('#readyMsg').textContent = me.match?.ready ? 'Ready! Waiting for your opponent…' : 'The fight starts when you both tap ready, or when the timer runs out.';
+      $('#readyMsg').textContent = me.match?.ready ? tr("Ready! Waiting for your opponent…") : tr("The fight starts when you both tap ready, or when the timer runs out.");
     },
   };
 }
@@ -813,7 +830,7 @@ function fightScreen() {
     update() {
       const m = pub.tournament?.matches[me.match?.index];
       let ko = null;
-      if (m?.status === 'done') ko = m.winnerId === me.playerId ? '🏆 You win!' : '💥 K.O.';
+      if (m?.status === 'done') ko = m.winnerId === me.playerId ? tr("🏆 You win!") : '💥 K.O.';
       pad.update({
         canPause: canPause(),
         paused: !!pub.pause,
@@ -830,23 +847,23 @@ function fightScreen() {
 function standingsPanel() {
   const t = pub.tournament;
   if (!t) return '';
-  return `<div class="panel"><h3>Standings</h3><table><tr><th>Player</th><th>W</th><th>L</th><th>HP</th></tr>${t.standings.map((s) => `
+  return `<div class="panel"><h3>${tr("Standings")}</h3><table><tr><th>${tr("Player")}</th><th>${tr("W")}</th><th>${tr("L")}</th><th>${tr("HP")}</th></tr>${t.standings.map((s) => `
     <tr class="${s.playerId === me.playerId ? 'mine' : ''}"><td><span class="dot" style="background:${esc(colorOf(s.playerId))}"></span> ${esc(nameOf(s.playerId))}</td><td>${s.wins}</td><td>${s.losses}</td><td>${s.hpLeft}</td></tr>`).join('')}</table></div>`;
 }
 
 function kitPanel() {
   if (!me.kit) return '';
-  return `<div class="panel"><h3>Your abilities</h3>${me.kit.map((k) => `
-    <div class="ability"><b>${glyphFor(k.type)} ${esc(k.name)}</b> <span class="badge">${esc(k.type)}</span> <span class="badge">⏱ ${k.cooldown}s</span>
-      <div class="small ${k.description ? '' : 'muted'}">${k.description ? esc(k.description) : `${esc(k.hint)} · use it once to find out what it really does`}</div></div>`).join('')}</div>`;
+  return `<div class="panel"><h3>${tr("Your abilities")}</h3>${me.kit.map((k) => `
+    <div class="ability"><b>${glyphFor(k.type)} ${esc(k.name)}</b> <span class="badge">${esc(tr(k.type))}</span> <span class="badge">⏱ ${k.cooldown}${tr("s")}</span>
+      <div class="small ${k.description ? '' : 'muted'}">${k.description ? esc(k.description) : `${esc(k.hint)}${tr(" · use it once to find out what it really does")}`}</div></div>`).join('')}</div>`;
 }
 
 function betweenScreen() {
   portrait(`
     ${pcPanel()}
     <div class="panel" id="now"></div>
-    <button class="wide secondary" id="pauseBtn" hidden>Pause the fight</button>
-    <div class="panel"><h3>Send a reaction</h3><div class="reactions">${REACTIONS.map((e) => `<button data-e="${e}">${e}</button>`).join('')}</div></div>
+    <button class="wide secondary" id="pauseBtn" hidden>${tr("Pause the fight")}</button>
+    <div class="panel"><h3>${tr("Send a reaction")}</h3><div class="reactions">${REACTIONS.map((e) => `<button data-e="${e}">${e}</button>`).join('')}</div></div>
     <div id="next"></div>
     <div id="kit"></div>
     <div id="standings"></div>`);
@@ -867,14 +884,14 @@ function betweenScreen() {
       if (m) {
         const hp = m.hp ?? m.hpLeft;
         const bar = (id, v) => `<div><div class="spread"><b style="color:${esc(colorOf(id))}">${esc(nameOf(id))}</b><span>${v ?? ''}</span></div><div class="hpbar"><div style="width:${v ?? 100}%"></div></div></div>`;
-        $('#now').innerHTML = `<div class="round">Fight ${m.index + 1} of ${t.matches.length} · ${m.status === 'waiting' ? 'getting ready' : m.status === 'fighting' ? 'FIGHTING' : `${esc(nameOf(m.winnerId))} wins!`}</div>
-          <div class="vs" style="margin-top:8px">${bar(m.a, hp?.a)}<b>VS</b>${bar(m.b, hp?.b)}</div>`;
+        $('#now').innerHTML = `<div class="round">${tr("Fight")} ${m.index + 1}${tr(" of ")}${t.matches.length} · ${m.status === 'waiting' ? tr("getting ready") : m.status === 'fighting' ? tr("FIGHTING") : `${esc(nameOf(m.winnerId))}${tr(" wins!")}`}</div>
+          <div class="vs" style="margin-top:8px">${bar(m.a, hp?.a)}<b>${tr("VS")}</b>${bar(m.b, hp?.b)}</div>`;
       }
       $('#pauseBtn').hidden = !canPause();
       const n = me.nextMatch;
       $('#next').innerHTML = n
-        ? `<div class="panel center"><b>${n.fightsUntil <= 1 ? "You're up next" : `You fight in ${n.fightsUntil} matches`}</b> against <b style="color:${esc(colorOf(n.opponentId))}">${esc(nameOf(n.opponentId))}</b></div>`
-        : '<div class="panel center muted">No fights left for you. Enjoy the show!</div>';
+        ? `<div class="panel center"><b>${n.fightsUntil <= 1 ? tr("You're up next") : `${tr("You fight in ")}${n.fightsUntil} matches`}</b> ${tr("against")} <b style="color:${esc(colorOf(n.opponentId))}">${esc(nameOf(n.opponentId))}</b></div>`
+        : `<div class="panel center muted">${tr("No fights left for you. Enjoy the show!")}</div>`;
       const k = kitPanel();
       if (k !== lastKit) $('#kit').innerHTML = lastKit = k;
       const s = standingsPanel();
@@ -888,25 +905,25 @@ function betweenScreen() {
 function resultsScreen() {
   const top = pub.tournament?.standings[0];
   portrait(`
-    <div class="panel center"><div class="big-emoji">🏆</div><h2>${esc(nameOf(top?.playerId))} wins!</h2>
-      <p class="muted">${top?.playerId === me.playerId ? "That's you!" : 'Better luck next time.'}</p></div>
+    <div class="panel center"><div class="big-emoji">🏆</div><h2>${esc(nameOf(top?.playerId))}${tr(" wins!")}</h2>
+      <p class="muted">${top?.playerId === me.playerId ? tr("That's you!") : tr("Better luck next time.")}</p></div>
     ${standingsPanel()}
     ${kitPanel()}
     <div class="panel" id="savePanel">
-      <h3>Keep this fighter</h3>
-      <p class="muted small">Save your fighter with all 5 abilities to the host's computer and load it next game. Export a file to keep it yourself or take it to another host.</p>
-      <button class="wide" id="saveFighter">💾 Save fighter</button>
+      <h3>${tr("Keep this fighter")}</h3>
+      <p class="muted small">${tr("Save your fighter with all 5 abilities to the host's computer and load it next game. Export a file to keep it yourself or take it to another host.")}</p>
+      <button class="wide" id="saveFighter">${tr("💾 Save fighter")}</button>
       <div style="height:10px"></div>
-      <button class="secondary wide" id="exportFighter">⬇️ Export file</button>
+      <button class="secondary wide" id="exportFighter">${tr("⬇️ Export file")}</button>
       <p class="muted small center" id="saveMsg"></p>
     </div>
-    <p class="muted center">The host can start a new game with the same players.</p>`);
+    <p class="muted center">${tr("The host can start a new game with the same players.")}</p>`);
   let file = null;
   const save = async () => {
     const res = await emit('player:saveFighter');
     if (!showError(res)) return null;
     file = res.file;
-    $('#saveMsg').textContent = `Saved! Pick "Load saved fighter" in round 1 next game.`;
+    $('#saveMsg').textContent = tr("Saved! Pick \"Load saved fighter\" in round 1 next game.");
     return file;
   };
   $('#saveFighter').onclick = save;
@@ -925,7 +942,7 @@ function resultsScreen() {
     update() {
       const sv = me.save;
       $('#savePanel').hidden = !sv?.canSave;
-      $('#saveFighter').textContent = sv?.presetId ? '💾 Saved (save again)' : '💾 Save fighter';
+      $('#saveFighter').textContent = sv?.presetId ? tr("💾 Saved (save again)") : tr("💾 Save fighter");
     },
   };
 }

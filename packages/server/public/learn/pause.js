@@ -1,3 +1,4 @@
+import { t as tr } from '/i18n.js';
 // Stage 12: the pause screen. Shown over the fight on the big screen, the PC play page and phones
 // when the host's Settings allow pausing ("Too fast for you buddy? (Enable Pause)") and someone paused.
 // Lists everyone's abilities as far as they're known: an ability shows what it does only once it
@@ -9,22 +10,22 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 // Every word the pause screen shows (stage 13 translates these).
 export const PAUSE_WORDS = {
-  paused: 'Paused',
-  pausedBy: (name) => `${name} paused the fight`,
-  pausedByHost: 'The host paused the fight',
-  backIn: (n) => `Back in ${n}…`,
-  unpause: '▶ Unpause',
-  pauseAgain: 'Wait, pause again',
-  learn: '📖 Learn',
-  pause: '⏸ Pause',
-  whoUnpauses: (name) => `${name} or the host can unpause.`,
-  whoUnpausesHost: 'The host can unpause.',
-  yours: 'Your abilities',
-  everyone: 'Abilities seen so far',
-  notSeen: (n) => `${n} not seen yet`,
-  noneSeen: 'No abilities seen yet',
-  useToFind: 'Use it once to find out what it really does.',
-  fighting: 'fighting',
+  get paused() { return tr('Paused'); },
+  pausedBy: (name) => `${name}${tr(" paused the fight")}`,
+  get pausedByHost() { return tr('The host paused the fight'); },
+  backIn: (n) => `${tr("Back in ")}${n}…`,
+  get unpause() { return tr('▶ Unpause'); },
+  get pauseAgain() { return tr('Wait, pause again'); },
+  get learn() { return tr('📖 Learn'); },
+  get pause() { return tr('⏸ Pause'); },
+  whoUnpauses: (name) => `${name}${tr(" or the host can unpause.")}`,
+  get whoUnpausesHost() { return tr('The host can unpause.'); },
+  get yours() { return tr('Your abilities'); },
+  get everyone() { return tr('Abilities seen so far'); },
+  notSeen: (n) => `${n}${tr(" not seen yet")}`,
+  get noneSeen() { return tr('No abilities seen yet'); },
+  get useToFind() { return tr('Use it once to find out what it really does.'); },
+  get fighting() { return tr('fighting'); },
 };
 
 const ACT = { charge: '✊ hold to charge', toggle: '🔁 on/off', channel: '✊ hold', passive: '⚙️ passive', ultimate: '⭐ once per fight' };
@@ -34,7 +35,7 @@ const glyph = (type) => TYPE_GLYPH[String(type ?? '').toLowerCase().replace(/[^a
 const icon = (grid, type, k = 2) => (grid ? `<img class="px-icon" alt="" src="${gridDataUrl(grid, k)}">` : `<span class="pz-noicon">${glyph(type)}</span>`);
 
 function abilityHtml(a, { known = true } = {}) {
-  const meta = [a.type && `<span class="pz-badge">${esc(a.type)}</span>`, a.cooldown ? `<span class="pz-badge">⏱ ${esc(a.cooldown)}s</span>` : '', ACT[a.activation] ? `<span class="pz-badge">${ACT[a.activation]}</span>` : ''].join(' ');
+  const meta = [a.type && `<span class="pz-badge">${esc(tr(a.type))}</span>`, a.cooldown ? `<span class="pz-badge">⏱ ${esc(a.cooldown)}${tr("s")}</span>` : '', ACT[a.activation] ? `<span class="pz-badge">${tr(ACT[a.activation])}</span>` : ''].join(' ');
   const text = known && a.description ? esc(a.description) : `${esc(a.hint ?? '')} <i>${PAUSE_WORDS.useToFind}</i>`;
   return `<div class="pz-ab">${icon(a.icon, a.type)}<div><b>${esc(a.name)}</b> ${meta}<p>${text}</p></div></div>`;
 }

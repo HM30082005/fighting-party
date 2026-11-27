@@ -1,3 +1,5 @@
+import type { RoomLanguage } from './index.ts';
+import { russianLearnBook } from './learn.ru.ts';
 /**
  * Stage 12: the Learn pages. Every effect in the game and how effects interact, in plain words.
  *
@@ -229,8 +231,8 @@ function effectEntry(kind: EffectKind): LearnEntry {
   };
 }
 
-export function buildLearnBook(): LearnBook {
-  return {
+export function buildLearnBook(language: RoomLanguage = 'en'): LearnBook {
+  const book: LearnBook = {
     title: 'Learn',
     searchPlaceholder: 'Search: soaked, shield, stun…',
     noResults: 'Nothing found. Try another word.',
@@ -283,6 +285,7 @@ export function buildLearnBook(): LearnBook {
       },
     ],
   };
+  return language === 'ru' ? russianLearnBook(book) : book;
 }
 
 function statusEntry(s: (typeof STATUSES)[number]): LearnEntry {

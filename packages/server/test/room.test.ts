@@ -214,10 +214,30 @@ describe('fight in a room', () => {
       room.notePing(m.a, 20);
       room.notePing(m.b, 160);
     }
+    room.setSettings({ evenOut: 200 });
     expect(room.privateState(m.a)!.fight!.inputDelayMs).toBe(150);
     expect(room.privateState(m.b)!.fight!.inputDelayMs).toBe(80);
     expect(room.privateState(m.a)!.fight!.pingMs).toBe(20);
     expect(room.pingTargets().sort()).toEqual([m.a, m.b].sort());
+    room.close();
+  });
+
+  it('the host picks how much lag evening-out to allow (default 100 ms, 0 = off)', () => {
+    const { room, m } = fightingRoom({ ...DEFAULT_TIMINGS, fightIntroMs: 0 });
+    for (let i = 0; i < 5; i++) {
+      room.notePing(m.a, 20, 'direct');
+      room.notePing(m.b, 160, 'tunnel');
+    }
+    expect(room.publicState('x').evenOutMs).toBe(100);
+    expect(room.privateState(m.a)!.fight!.inputDelayMs).toBe(100);
+    room.setSettings({ evenOut: 0 });
+    expect(room.publicState('x').evenOutMs).toBe(0);
+    // Off: the nearer phone's presses land as soon as they arrive (just its own trip).
+    expect(room.privateState(m.a)!.fight!.inputDelayMs).toBe(10);
+    expect(room.privateState(m.b)!.fight!.inputDelayMs).toBe(80);
+    expect(() => room.setSettings({ evenOut: 75 as never })).toThrow();
+    // The checkpoint keeps it.
+    expect(room.checkpoint().evenOutMs).toBe(0);
     room.close();
   });
 });

@@ -163,7 +163,7 @@ function demoFrame(tick, matchIndex) {
     matchIndex, fightId: 1, tick, phase: intro ? 'intro' : ko ? 'ko' : 'fight',
     timeLeftMs: intro ? 90000 : Math.max(0, 90000 - (Math.min(t, 645) - 180) * (1000 / 60)),
     countdown: intro ? Math.ceil((180 - t) / 60) : t < 225 ? 0 : null,
-    a: { ...st.a, ping: 23 }, b: { ...st.b, ping: 148 },
+    a: { ...st.a, ping: 23, delay: 92, via: 'direct' }, b: { ...st.b, ping: 148, delay: 0, via: 'tunnel' },
     projectiles, fx, winner: ko ? 'a' : null, inputDelayMs: 140, serverNow: Date.now(),
   };
 }

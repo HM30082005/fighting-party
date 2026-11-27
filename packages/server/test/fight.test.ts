@@ -222,6 +222,17 @@ describe('lag evening-out', () => {
     expect(lag.applyAt('awful', 'near', 5000)).toBe(5000);
   });
 
+  it('takes a lower cap from the room setting, and 0 turns evening-out off', () => {
+    const lag = new LagTracker();
+    lag.addSample('near', 20);
+    lag.addSample('far', 200);
+    expect(lag.extraDelay('near', 'far', 200)).toBe(180);
+    expect(lag.extraDelay('near', 'far', 50)).toBe(40);
+    expect(lag.extraDelay('far', 'near', 200)).toBe(0);
+    expect(lag.applyAt('near', 'far', 1000, undefined, 0)).toBe(1000);
+    expect(lag.applyAt('near', 'far', 1010, 1000, 50)).toBe(1050);
+  });
+
   it('uses the phone timestamp when believable and ignores a wild one', () => {
     const lag = new LagTracker();
     lag.addSample('p', 100);

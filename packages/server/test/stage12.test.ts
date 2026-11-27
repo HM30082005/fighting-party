@@ -231,3 +231,14 @@ describe('pausing a fight', () => {
     await until(() => hs.pub && !hs.pub.pause);
   });
 });
+
+it('localises every Learn entry while keeping the same identifiers and icons', () => {
+  const english = buildLearnBook();
+  const russian = buildLearnBook('ru');
+  const entries = (book: typeof english) => book.sections.flatMap((section) => section.groups.flatMap((group) => group.entries));
+  expect(entries(russian).map(({ id, icon }) => ({ id, icon }))).toEqual(entries(english).map(({ id, icon }) => ({ id, icon })));
+  for (const entry of entries(russian)) {
+    expect(entry.name, entry.id).toMatch(/[а-яё]/i);
+    expect(entry.text, entry.id).toMatch(/[а-яё]/i);
+  }
+});

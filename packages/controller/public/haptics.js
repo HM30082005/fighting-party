@@ -1,6 +1,6 @@
 // Vibration with fallbacks.
 // Android: the Vibration API. iPhone: Safari has no Vibration API, but since iOS 18 toggling a
-// "switch" checkbox gives a light tap, so we toggle a hidden one. Everyone also gets a red screen flash.
+// "switch" checkbox gives a light tap, so we toggle a hidden one. The controller shows a short edge pulse.
 
 let iosSwitch = null;
 
@@ -31,10 +31,9 @@ export function tick() {
 export function hit(damage, blocked) {
   if (canVibrate) navigator.vibrate(blocked ? 25 : Math.min(40 + damage * 8, 160));
   else iosTap();
-  if (!blocked) {
-    const f = document.getElementById('flash');
-    f.classList.remove('on');
-    void f.offsetWidth; // restart the animation
-    f.classList.add('on');
-  }
+  const flash = document.getElementById('flash');
+  flash.dataset.impact = blocked ? 'block' : damage >= 8 ? 'heavy' : 'hit';
+  flash.classList.remove('on');
+  void flash.offsetWidth; // restart the edge pulse
+  flash.classList.add('on');
 }

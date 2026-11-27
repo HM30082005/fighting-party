@@ -102,9 +102,12 @@ tr.mine td { color: var(--accent); }
 #offline[hidden] { display: none; }
 .spinner { width: 42px; height: 42px; border-radius: 50%; border: 5px solid var(--line); border-top-color: var(--accent); animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-#flash { position: fixed; inset: 0; z-index: 40; pointer-events: none; background: radial-gradient(transparent 40%, rgba(255, 40, 40, 0.75)); opacity: 0; }
-#flash.on { animation: flash 0.35s ease-out; }
-@keyframes flash { from { opacity: 1; } to { opacity: 0; } }
+#flash { position: fixed; inset: 0; z-index: 40; pointer-events: none; box-shadow: inset 0 0 44px 10px #ff4c5a; opacity: 0; }
+#flash[data-impact="heavy"] { box-shadow: inset 0 0 62px 13px #ff724e; }
+#flash[data-impact="block"] { box-shadow: inset 0 0 24px 6px #75bce8; }
+#flash.on { animation: flash 0.23s ease-out; }
+@keyframes flash { from { opacity: 0.62; } to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #flash.on { animation: none; } }
 
 /* ------------------------------------------------------------------ */
 /* Fight gamepad. Always laid out landscape; rotated 90° when the     */

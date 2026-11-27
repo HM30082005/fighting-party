@@ -16,6 +16,7 @@
 <div id="root"></div>
 <script src="/socket.io/socket.io.js"></script>
 <script type="module">
+  import { setLanguage, t as tr } from '/i18n.js';
   import { emit } from '/common.js';
   import { createHostView } from '/host-view.js';
 
@@ -24,7 +25,7 @@
 
   if (location.pathname === '/watch') {
     // Spectator page: follow a room by its code. Shows the big screen with no host controls.
-    const socket = io();
+    const socket = io({ transports: ['websocket', 'polling'], tryAllTransports: true });
     let code = (params.get('room') || '').toUpperCase();
     const watch = async (c) => {
       code = String(c || '').trim().toUpperCase();
@@ -38,14 +39,34 @@
     socket.on('room:state', (s) => view.render(s));
     socket.on('fight:frame', (f) => view.frame(f));
     socket.on('room:reaction', ({ playerId, emoji }) => view.reaction(playerId, emoji));
-    socket.on('room:closed', () => { view.render(null); view.startError('The host closed the room.'); });
+    socket.on('room:closed', () => { view.render(null); view.startError(tr("The host closed the room.")); });
   } else if (params.has('demo')) {
     // Preview every screen with made-up players: /host?demo or /host?demo=fight
+    if (params.get('lang') === 'ru') setLanguage('ru');
     const { runDemo } = await import('/host-demo.js');
     runDemo(createHostView(root), params.get('demo') || 'lobby');
   } else {
-    const socket = io();
-    const saved = () => JSON.parse(sessionStorage.getItem('fp-host') || 'null');
+    const socket = io({ transports: ['websocket', 'polling'], tryAllTransports: true });
+    try { setLanguage(JSON.parse(localStorage.getItem('fp-controls') || '{}')?.language); } catch { /* private mode */ }
+    const hostSessionKey = 'fp-host';
+    function saved() {
+      try {
+        return JSON.parse(sessionStorage.getItem(hostSessionKey) || localStorage.getItem(hostSessionKey) || 'null');
+      } catch { return null; }
+    }
+    function rememberHost(value) {
+      const json = JSON.stringify(value);
+      try { sessionStorage.setItem(hostSessionKey, json); } catch { /* private mode */ }
+      try { localStorage.setItem(hostSessionKey, json); } catch { /* private mode */ }
+    }
+    function forgetHost(value) {
+      try { sessionStorage.removeItem(hostSessionKey); } catch { /* private mode */ }
+      try {
+        if (JSON.parse(localStorage.getItem(hostSessionKey) || 'null')?.hostToken === value?.hostToken) {
+          localStorage.removeItem(hostSessionKey);
+        }
+      } catch { /* private mode */ }
+    }
 
     const call = async (event, ...args) => {
       const res = await emit(socket, event, ...args);
@@ -57,26 +78,26 @@
       const res = await fetch('/api/ai/status');
       if (!res.ok) return null;
       const st = await res.json();
-      if (st.settings?.enabled === false) return { ok: false, text: 'AI: switched off (backup questions)' };
+      if (st.settings?.enabled === false) return { ok: false, text: tr("AI: switched off (backup questions)") };
       const first = st.providers.find((p) => p.id === st.chain[0]);
       const t = first?.lastTest;
-      if (t) return { ok: t.ok, text: t.ok ? `AI: ${first.label.split(' (')[0]} works` : `AI: ${first.label.split(' (')[0]} failed its test` };
-      if (first?.ready) return { ok: true, text: `AI: ${first.label.split(' (')[0]}` };
-      return { ok: false, text: `AI: ${first?.label.split(' (')[0] ?? 'none'} not set up` };
+      if (t) return { ok: t.ok, text: t.ok ? `${tr("AI: ")}${first.label.split(' (')[0]}${tr(" works")}` : `${tr("AI: ")}${first.label.split(' (')[0]}${tr(" failed its test")}` };
+      if (first?.ready) return { ok: true, text: `${tr("AI: ")}${first.label.split(' (')[0]}` };
+      return { ok: false, text: `${tr("AI: ")}${first?.label.split(' (')[0] ?? tr("none")}${tr(" not set up")}` };
     };
     const view = createHostView(root, {
       aiStatus,
       async onCreate() {
         const res = await emit(socket, 'host:create');
         if (!res.ok) return view.startError(res.error);
-        sessionStorage.setItem('fp-host', JSON.stringify({ roomCode: res.roomCode, hostToken: res.hostToken }));
+        rememberHost({ roomCode: res.roomCode, hostToken: res.hostToken });
         // The roast level the host picked last time.
         const spice = localStorage.getItem('fp-spice');
         if (spice) call('host:settings', { spice });
         // And the room Settings (which PC controls are allowed, and pausing).
         try {
           const c = JSON.parse(localStorage.getItem('fp-controls') || 'null');
-          if (c && typeof c === 'object') call('host:settings', { gamepad: c.gamepad !== false, keyboard: c.keyboard !== false, pause: c.pause === true });
+          if (c && typeof c === 'object') call('host:settings', { gamepad: c.gamepad !== false, keyboard: c.keyboard !== false, pause: c.pause === true, language: c.language === 'ru' ? 'ru' : 'en', ...([0, 50, 100, 200].includes(c.evenOut) ? { evenOut: c.evenOut } : {}) });
         } catch { /* nothing saved */ }
       },
       async onControls(change) {
@@ -98,8 +119,10 @@
       onKick: (playerId) => call('host:kick', { playerId }),
       onAddBot: (level) => call('host:addBot', { level }),
       async onClose() {
-        await call('host:close');
-        sessionStorage.removeItem('fp-host');
+        const s = saved();
+        const res = await call('host:close');
+        if (!res.ok) return;
+        forgetHost(s);
         view.render(null);
       },
     });
@@ -109,14 +132,20 @@
       const s = saved();
       if (!s) return;
       const res = await emit(socket, 'host:resume', s);
-      if (!res.ok) { sessionStorage.removeItem('fp-host'); view.render(null); }
+      if (res.ok) {
+        rememberHost(s);
+        if (res.recovered) view.toast('Room recovered. Players can reconnect using the same room code.');
+      } else if (res.error === 'That room no longer exists.') {
+        forgetHost(s);
+        view.render(null);
+      }
     });
     socket.on('disconnect', () => view.setOnline(false));
     socket.on('room:state', (s) => view.render(s));
     socket.on('room:reaction', ({ playerId, emoji }) => view.reaction(playerId, emoji));
     socket.on('fight:frame', (f) => view.frame(f));
-    socket.on('session:replaced', () => { view.toast('This room was opened in another tab.'); });
-    socket.on('room:closed', () => { sessionStorage.removeItem('fp-host'); view.render(null); });
+    socket.on('session:replaced', () => { view.toast(tr("This room was opened in another tab.")); });
+    socket.on('room:closed', () => { forgetHost(saved()); view.render(null); });
   }
 </script>
 </body>

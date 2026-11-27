@@ -1,3 +1,4 @@
+import { localizeStatic, setLanguage, t as tr } from '/i18n.js';
 // PC play page (stage 11), at /pc?room=CODE. The live big screen (like /watch) that also plays:
 // this browser's player fights with a gamepad and/or the keyboard, when the host's advanced room
 // settings allow it. Presses go to the server as the very same buttons the phone sends.
@@ -16,7 +17,8 @@ const TRICKS = { shuffle: '🔀 Your abilities got shuffled!', flipDpad: '🔄 L
 const EMPTY = new Set();
 
 const root = document.getElementById('root');
-const socket = io({ reconnectionDelay: 300, reconnectionDelayMax: 2000, timeout: 8000 });
+// Straight to a websocket (no slow polling start); falls back to polling if a network blocks it.
+const socket = io({ reconnectionDelay: 300, reconnectionDelayMax: 2000, timeout: 8000, transports: ['websocket', 'polling'], tryAllTransports: true });
 window.__fp = { socket };
 
 let pub = null;
@@ -41,16 +43,20 @@ hud.id = 'pcHud';
 hud.innerHTML = `
   <div class="pc-top">
     <div class="pc-chip" id="pcDev"></div>
-    <button class="px-btn dark" id="pcPause" title="Pause the fight (Start or Esc)" hidden>Pause</button>
-    <button class="px-btn dark" id="pcLearn" title="Every effect in the game and how they interact">Learn</button>
-    <button class="px-btn dark" id="pcCtl" title="Choose your buttons">⚙ Controls</button>
+    <button class="px-btn dark" id="pcPause" data-room-title="Pause the fight (Start or Esc)" title="${tr("Pause the fight (Start or Esc)")}" hidden>${tr("Pause")}</button>
+    <button class="px-btn dark" id="pcLearn" data-room-title="Every effect in the game and how they interact" title="${tr("Every effect in the game and how they interact")}" data-room-text="Learn">${tr("Learn")}</button>
+    <button class="px-btn dark" id="pcCtl" data-room-title="Choose your buttons" title="${tr("Choose your buttons")}" data-room-text="⚙ Controls">${tr("⚙ Controls")}</button>
   </div>
   <div class="px-panel px-notch pc-card" id="pcCard" hidden></div>
   <div class="pc-react" id="pcReact" hidden>${REACTIONS.map((e) => `<button data-e="${e}">${e}</button>`).join('')}</div>
   <div class="pc-abil" id="pcAbil" hidden></div>
   <div class="pc-trick" id="pcTrick" hidden></div>
-  <button class="pc-focus" id="pcFocus" hidden>Click here to take control again<small>Browsers only send your gamepad and keys to the window in front.</small></button>`;
+  <button class="pc-focus" id="pcFocus" hidden><span data-room-text="Click here to take control again">${tr("Click here to take control again")}</span><small data-room-text="Browsers only send your gamepad and keys to the window in front.">${tr("Browsers only send your gamepad and keys to the window in front.")}</small></button>`;
 document.body.appendChild(hud);
+document.addEventListener('roomlanguagechange', () => {
+  localizeStatic(hud);
+  controlsUi?.close();
+});
 const $ = (s) => hud.querySelector(s);
 $('#pcCtl').onclick = () => openControlsDialog();
 $('#pcLearn').onclick = () => openLearn();
@@ -98,6 +104,13 @@ socket.on('net:ping', (ack) => typeof ack === 'function' && ack());
 async function attach() {
   const s = session();
   const code = urlRoom || s?.roomCode;
+  if (code && !pub) {
+    const info = await fetch(`/api/rooms/${encodeURIComponent(code)}`).then((r) => r.json()).catch(() => null);
+    if (!pub && info?.ok) {
+      setLanguage(info.language);
+      view.render(null);
+    }
+  }
   if (!s || !s.sessionToken || (urlRoom && s.roomCode !== urlRoom)) {
     attached = false;
     attachError = 'none';
@@ -251,33 +264,33 @@ function devText() {
   if (ok.gamepad) {
     parts.push(gamepads.names.length
       ? `<span class="on">🎮 ${esc(shortPad(gamepads.names[0]))}</span>`
-      : '<span class="blink">🎮 Press any button on your gamepad to connect</span>');
-  } else parts.push('<span class="off">🎮 off in this room</span>');
-  parts.push(ok.keyboard ? '<span class="on">⌨ Keyboard</span>' : '<span class="off">⌨ off in this room</span>');
+      : `<span class="blink">${tr("🎮 Press any button on your gamepad to connect")}</span>`);
+  } else parts.push(`<span class="off">${tr("🎮 off in this room")}</span>`);
+  parts.push(ok.keyboard ? `<span class="on">${tr("⌨ Keyboard")}</span>` : `<span class="off">${tr("⌨ off in this room")}</span>`);
   return parts.join('');
 }
 
 function cardHtml() {
   const gameLink = `/?room=${esc(urlRoom || session()?.roomCode || '')}`;
-  if (attachError === 'replaced') return `<b>This page was opened in another tab.</b><p>That tab takes your controls now.</p><button class="px-btn" id="pcRetry">Use this tab instead</button>`;
-  if (attachError === 'closed') return '<b>The host closed the room.</b>';
+  if (attachError === 'replaced') return `<b>${tr("This page was opened in another tab.")}</b><p>${tr("That tab takes your controls now.")}</p><button class="px-btn" id="pcRetry">${tr("Use this tab instead")}</button>`;
+  if (attachError === 'closed') return `<b>${tr("The host closed the room.")}</b>`;
   if (!attached) {
-    if (attachError && attachError !== 'none') return `<b>${esc(attachError)}</b><p><a class="px-btn" href="${gameLink}">Open the game page</a></p>`;
-    return `<b>Join on the game page first</b><p>Open the game page in <b>this browser</b>, join the room and do the rounds there. This page then plays as you.</p>
-      <p><a class="px-btn" href="${gameLink}" target="_blank">Open the game page</a> <button class="px-btn dark" id="pcRetry">I've joined</button></p>`;
+    if (attachError && attachError !== 'none') return `<b>${esc(tr(attachError))}</b><p><a class="px-btn" href="${gameLink}">${tr("Open the game page")}</a></p>`;
+    return `<b>${tr("Join on the game page first")}</b><p>${tr("Open the game page in")} <b>${tr("this browser")}</b>${tr(", join the room and do the rounds there. This page then plays as you.")}</p>
+      <p><a class="px-btn" href="${gameLink}" target="_blank">${tr("Open the game page")}</a> <button class="px-btn dark" id="pcRetry">${tr("I've joined")}</button></p>`;
   }
   const ok = allowed();
-  if (!ok.gamepad && !ok.keyboard) return `<b>The host switched PC controls off for this room.</b><p>Play on the game page (your phone or the other tab). You can still watch here.</p>`;
+  if (!ok.gamepad && !ok.keyboard) return `<b>${tr("The host switched PC controls off for this room.")}</b><p>${tr("Play on the game page (your phone or the other tab). You can still watch here.")}</p>`;
   if (!pub || pub.phase === 'lobby' || pub.phase === 'create' || pub.phase === 'survey' || pub.phase === 'draft') {
-    return `<b>You're in, ${esc(me?.name ?? '')}!</b><p>Do the rounds on the game page. Once the abilities are picked, come back here: this tab watches the fights and takes your ${ok.gamepad && ok.keyboard ? 'gamepad or keyboard' : ok.gamepad ? 'gamepad' : 'keyboard'}.</p>
-      <p class="dim">Meanwhile, set up your buttons with ⚙ Controls.</p>`;
+    return `<b>${tr("You're in,")} ${esc(me?.name ?? '')}!</b><p>${tr("Do the rounds on the game page. Once the abilities are picked, come back here: this tab watches the fights and takes your")} ${ok.gamepad && ok.keyboard ? tr("gamepad or keyboard") : ok.gamepad ? tr("a gamepad") : tr("the keyboard")}.</p>
+      <p class="dim">${tr("Meanwhile, set up your buttons with ⚙ Controls.")}</p>`;
   }
   if (pub.phase === 'tournament') {
     const m = myMatch();
     if (me?.match && m?.status === 'waiting') {
       const vs = `<b style="color:${esc(colorOf(me.match.opponentId))}">${esc(nameOf(me.match.opponentId))}</b>`;
-      if (me.match.ready) return `<b>Ready!</b><p>Waiting for ${vs}…</p>`;
-      return `<b>Your fight: you vs ${vs}</b><p>Press <b>Start</b> on the gamepad or <b>Enter</b> when you're ready.</p><button class="px-btn" id="pcReady">I'm ready!</button>`;
+      if (me.match.ready) return `<b>${tr("Ready!")}</b><p>${tr("Waiting for")} ${vs}…</p>`;
+      return `<b>${tr("Your fight: you vs")} ${vs}</b><p>${tr("Press")} <b>Start</b> ${tr("on the gamepad or")} <b>Enter</b> ${tr("when you're ready.")}</p><button class="px-btn" id="pcReady">${tr("I'm ready!")}</button>`;
     }
   }
   return '';
@@ -303,7 +316,7 @@ function paint() {
   $('#pcReact').hidden = !attached || pub?.phase !== 'tournament' || live;
   document.body.classList.toggle('pc-fighting', live);
   $('#pcPause').hidden = !canPauseNow();
-  $('#pcPause').textContent = pub?.pause && !pub.pause.resumeAt ? 'Unpause' : 'Pause';
+  $('#pcPause').textContent = pub?.pause && !pub.pause.resumeAt ? tr("Unpause") : tr("Pause");
   paintAbilities();
 }
 setInterval(() => { const d = devText(); if (d !== lastDev) $('#pcDev').innerHTML = lastDev = d; }, 500);
@@ -329,7 +342,7 @@ function paintAbilities(force) {
     const chord = binds[dev][`ab${i}`].find(Boolean);
     return `<div class="pc-ab" data-slot="${i}">
       <span class="pc-ab-icon">${k.icon ? `<img class="px-icon" alt="" src="${gridDataUrl(k.icon, 2)}">` : '✨'}<i class="cd"></i><em></em></span>
-      <span class="pc-ab-txt"><b>${esc(k.name)}</b><small>${chord ? esc(chordName(dev, chord)) : 'not bound'}</small></span>
+      <span class="pc-ab-txt"><b>${esc(k.name)}</b><small>${chord ? esc(chordName(dev, chord)) : tr("not bound")}</small></span>
     </div>`;
   }).join('');
 }
@@ -367,9 +380,9 @@ function paintFight() {
     box.hidden = !fx;
     if (fx) {
       const label = ACTIONS.find((a) => a.id === fx.button)?.label ?? fx.button;
-      box.innerHTML = fx.kind === 'fakeMessage' ? `<small>Messages · now</small><b>${esc(fx.text ?? '')}</b>`
-        : fx.kind === 'hideButton' ? `🙈 Your <b>${esc(label)}</b> button is gone!`
-        : esc(TRICKS[fx.kind] ?? '😵');
+      box.innerHTML = fx.kind === 'fakeMessage' ? `<small>${tr("Messages · now")}</small><b>${esc(tr(fx.text ?? ''))}</b>`
+        : fx.kind === 'hideButton' ? `🙈 ${tr("Your ")}<b>${esc(tr(label))}</b>${tr(" button is gone!")}`
+        : esc(tr(TRICKS[fx.kind] ?? '😵'));
       if (fx.kind === 'buzz') buzz = setInterval(() => gamepads.rumble(200, 0.2, 0.6), 260);
     }
   }

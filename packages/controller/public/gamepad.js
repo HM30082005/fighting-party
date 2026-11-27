@@ -1,3 +1,4 @@
+import { t as tr } from '/i18n.js';
 // Landscape fight gamepad: D-pad under the left thumb, punch/kick/block plus 3 abilities under the right.
 // Sends only changes (press and release). If the phone is upright or rotation-locked, the whole pad is
 // rotated 90° so it still works held sideways.
@@ -70,7 +71,7 @@ export function mountGamepad(root, io) {
     <div class="pad" id="pad">
       <div class="pad-top">
         <div class="mine"><div class="spread"><span id="gpMe"></span><span id="gpMeHp"></span></div><div class="hpbar"><div id="gpMeBar"></div></div></div>
-        <div class="mid"><div class="timer" id="gpTimer"></div><div class="mid-btns"><button class="move-toggle" id="gpMove" type="button"></button><button class="move-toggle pause-btn" id="gpPause" type="button" aria-label="Pause the fight" hidden>pause</button></div></div>
+        <div class="mid"><div class="timer" id="gpTimer"></div><div class="mid-btns"><button class="move-toggle" id="gpMove" type="button"></button><button class="move-toggle pause-btn" id="gpPause" type="button" aria-label="${tr("Pause the fight")}" hidden>${tr("Pause").toLowerCase()}</button></div></div>
         <div class="foe"><div class="spread"><span id="gpFoeHp"></span><span id="gpFoe"></span></div><div class="hpbar"><div id="gpFoeBar"></div></div></div>
       </div>
       <div class="pad-body">
@@ -89,9 +90,9 @@ export function mountGamepad(root, io) {
           <button class="btn ab ab0" data-b="ab0"><span class="glyph"></span><span class="ring"></span><span class="secs"></span></button>
           <button class="btn ab ab1" data-b="ab1"><span class="glyph"></span><span class="ring"></span><span class="secs"></span></button>
           <button class="btn ab ab2" data-b="ab2"><span class="glyph"></span><span class="ring"></span><span class="secs"></span></button>
-          <button class="btn block" data-b="block"><span class="glyph">🛡</span>block</button>
-          <button class="btn punch" data-b="punch"><span class="glyph">👊</span>punch</button>
-          <button class="btn kick" data-b="kick"><span class="glyph">🦵</span>kick</button>
+          <button class="btn block" data-b="block"><span class="glyph">🛡</span>${tr("BLOCK").toLowerCase()}</button>
+          <button class="btn punch" data-b="punch"><span class="glyph">👊</span>${tr("PUNCH").toLowerCase()}</button>
+          <button class="btn kick" data-b="kick"><span class="glyph">🦵</span>${tr("KICK").toLowerCase()}</button>
         </div>
       </div>
       <div class="ab-info" id="gpInfo" hidden></div>
@@ -274,8 +275,8 @@ export function mountGamepad(root, io) {
     if (stickPointer !== null) stickEnd({ pointerId: stickPointer });
     if (dpadPointer !== null) dpadEnd({ pointerId: dpadPointer });
     pad.classList.toggle('move-stick', mode === 'stick');
-    moveBtn.textContent = mode === 'stick' ? '🕹 stick' : '✚ d-pad';
-    moveBtn.setAttribute('aria-label', `Movement: ${mode === 'stick' ? 'joystick' : 'D-pad'}. Tap to switch.`);
+    moveBtn.textContent = mode === 'stick' ? tr('🕹 stick') : tr('✚ d-pad');
+    moveBtn.setAttribute('aria-label', `${tr("Movement: ")}${mode === 'stick' ? tr('joystick') : tr("D-pad")}${tr(". Tap to switch.")}`);
     requestAnimationFrame(restStick);
   }
   moveBtn.addEventListener('pointerdown', (e) => {
@@ -304,10 +305,10 @@ export function mountGamepad(root, io) {
     const k = kit[slot];
     if (!k) return;
     infoFor = slot;
-    info.innerHTML = `<b>${esc(glyphFor(k.type))} ${esc(k.name)}</b> <span class="badge">${esc(k.type)}</span> <span class="badge">⏱ ${k.cooldown}s</span>
-      <div>${k.description ? esc(k.description) : `${esc(k.hint)}<div class="muted small">Use it once to find out what it really does.</div>`}</div>
+    info.innerHTML = `<b>${esc(glyphFor(k.type))} ${esc(k.name)}</b> <span class="badge">${esc(tr(k.type))}</span> <span class="badge">⏱ ${k.cooldown}${tr("s")}</span>
+      <div>${k.description ? esc(k.description) : `${esc(k.hint)}<div class="muted small">${tr("Use it once to find out what it really does.")}</div>`}</div>
       ${k.story ? `<div class="muted small">📖 ${esc(k.story)}</div>` : ''}
-      ${HOW[k.activation] ? `<div class="muted small">${HOW[k.activation]}</div>` : ''}`;
+      ${HOW[k.activation] ? `<div class="muted small">${tr(HOW[k.activation])}</div>` : ''}`;
     info.hidden = false;
   }
   let infoTimer = 0;
@@ -424,7 +425,7 @@ export function mountGamepad(root, io) {
     applyPhoneFx(fight?.phoneFx ?? null);
     paintAbilities();
     const mine = (fight?.statuses ?? []).map((s) => STATUS_ICONS[s] ?? '').join(' ');
-    const ping = fight?.pingMs != null ? `📶 ${fight.pingMs} ms` : '';
+    const ping = fight?.pingMs != null ? `📶 ${fight.pingMs}${tr(" ms")}` : '';
     pad.querySelector('#gpStatus').textContent = view.status ?? [mine, ping].filter(Boolean).join('  ');
     const ko = pad.querySelector('#gpKo');
     ko.hidden = !view.ko;
@@ -471,7 +472,7 @@ export function mountGamepad(root, io) {
     if (fx.kind === 'buzz') buzzTimer = setInterval(() => haptics.hit(4, false), 260);
     if (fx.kind === 'fakeMessage' || fx.kind === 'flipDpad') {
       const box = pad.querySelector('#gpFake');
-      box.innerHTML = fx.kind === 'flipDpad' ? `🔄 <b>${getMoveMode() === 'stick' ? 'Stick' : 'D-pad'} flipped!</b>` : `<small>Messages · now</small><b>${esc(fx.text ?? '')}</b>`;
+      box.innerHTML = fx.kind === 'flipDpad' ? `🔄 <b>${getMoveMode() === 'stick' ? tr("Stick") : tr("D-pad")}${tr(" flipped!")}</b>` : `<small>${tr("Messages · now")}</small><b>${esc(tr(fx.text ?? ''))}</b>`;
       box.hidden = false;
     }
     paintAbilities();
@@ -495,7 +496,7 @@ export function mountGamepad(root, io) {
     const now = io.serverNow();
     // 3-2-1 countdown, then FIGHT! for a moment.
     const toGo = (fight.startsAt ?? 0) - now;
-    const text = toGo > 0 ? String(Math.ceil(toGo / 1000)) : toGo > -700 ? 'FIGHT!' : '';
+    const text = toGo > 0 ? String(Math.ceil(toGo / 1000)) : toGo > -700 ? tr("FIGHT!") : '';
     if (count.textContent !== text) {
       count.textContent = text;
       count.hidden = !text || !pad.querySelector('#gpKo').hidden;

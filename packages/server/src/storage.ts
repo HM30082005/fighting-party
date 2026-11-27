@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { AbilityStat, PresetFile } from '@fp/shared';
-import type { GameSummary } from './rooms/Room.ts';
+import type { GameSummary, RoomCheckpoint } from './rooms/Room.ts';
 
 export interface PresetRow {
   id: number;
@@ -32,6 +32,11 @@ export class Storage {
         players TEXT NOT NULL,
         standings TEXT NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS games_room_start ON games (room_code, started_at);
+      CREATE TABLE IF NOT EXISTS room_checkpoints (
+        room_code TEXT PRIMARY KEY,
+        data TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS presets (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
@@ -48,7 +53,46 @@ export class Storage {
     `);
   }
 
-  recordGame(g: GameSummary): void {
+  saveRoom(checkpoint: RoomCheckpoint): void {
+    this.db.prepare(`INSERT INTO room_checkpoints (room_code, data) VALUES (?, ?)
+      ON CONFLICT(room_code) DO UPDATE SET data = excluded.data`).run(checkpoint.code, JSON.stringify(checkpoint));
+  }
+
+  deleteRoom(code: string): void {
+    this.db.prepare('DELETE FROM room_checkpoints WHERE room_code = ?').run(code);
+  }
+
+  loadRooms(onError: (code: string) => void): RoomCheckpoint[] {
+    return this.db.prepare('SELECT room_code, data FROM room_checkpoints').all().flatMap((row) => {
+      try {
+        const checkpoint = JSON.parse(String(row.data)) as RoomCheckpoint;
+        if (checkpoint.version !== 1 || checkpoint.code !== row.room_code || !checkpoint.hostToken) throw new Error();
+        return [checkpoint];
+      } catch {
+        onError(String(row.room_code));
+        return [];
+      }
+    });
+  }
+
+  /** Commit results and ability totals once even if recovery re-enters the results phase. */
+  recordCompletedGame(game: GameSummary): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const recorded = this.db.prepare('SELECT 1 FROM games WHERE room_code = ? AND started_at = ? LIMIT 1')
+        .get(game.roomCode, game.startedAt);
+      if (!recorded) {
+        this.recordGame(game);
+        if (game.abilities?.length) this.recordAbilityStats(game.abilities);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private recordGame(g: GameSummary): void {
     this.db
       .prepare('INSERT INTO games (room_code, started_at, ended_at, players, standings) VALUES (?, ?, ?, ?, ?)')
       .run(g.roomCode, g.startedAt, g.endedAt, JSON.stringify(g.players), JSON.stringify(g.standings));
@@ -93,7 +137,7 @@ export class Storage {
   }
 
   /** Adds one game's ability results to the all-time table. */
-  recordAbilityStats(stats: AbilityStat[]): void {
+  private recordAbilityStats(stats: AbilityStat[]): void {
     const up = this.db.prepare(`INSERT INTO ability_stats (name, games, uses, fights, wins) VALUES (?, 1, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET games = games + 1, uses = uses + excluded.uses, fights = fights + excluded.fights, wins = wins + excluded.wins`);
     for (const s of stats) up.run(s.name, s.uses, s.fights, s.wins);

@@ -1,20 +1,23 @@
-// Live fight on the big screen (stage 4). The server sends ~30 frames a second; this draws them
-// at the screen's refresh rate, a few ticks in the past so it can smooth between frames.
+import { t as tr } from '/i18n.js';
+// Live fight on the big screen (stage 4). The server sends 60 frames a second; this draws them
+// at the screen's refresh rate, a little in the past so it can smooth between frames. How far in
+// the past adapts to how evenly frames arrive: as little as possible on a steady connection.
 import { esc } from '/common.js';
 import { drawFighter, drawShadow, ART_SCALE } from '/theme/fighter.js';
 import { createEffectsLayer, STATUS_ICONS } from '/fight-effects.js';
 
 export const FLOOR_Y = 822; // stage px where feet touch the sand
 const TICK_MS = 1000 / 60;
-/** Draw this many ticks behind the newest frame, so there is always a next frame to blend to. */
-const RENDER_DELAY_TICKS = 4;
+/** Draw between this many ticks behind the newest frame, so there is (nearly) always a next frame to blend to. */
+const MIN_DELAY_TICKS = 1.5;
+const MAX_DELAY_TICKS = 5;
 const KEY_LABEL = { left: '◀', right: '▶', up: '▲', down: '▼', punch: 'P', kick: 'K', block: 'B', ab0: '1', ab1: '2', ab2: '3' };
 
 /**
  * @param {HTMLElement} root  element to fill (sits on the 1600x900 stage)
  * @param {{ a: {name,color,id,look}, b: {name,color,id,look}, label: string }} match
  */
-export function createFightView(root, match) {
+export function createFightView(root, match, audio) {
   root.innerHTML = `
     <canvas class="fight-canvas" width="1600" height="900"></canvas>
     <div class="fhud">
@@ -32,8 +35,14 @@ export function createFightView(root, match) {
   const frames = []; // newest last
   let recvAt = 0; // performance.now() when the newest frame arrived
   let latestTick = 0;
+  // Adaptive smoothing: average ticks between frames, and how unevenly they arrive (in ticks).
+  let stepTicks = 2;
+  let jitterTicks = 1;
+  let renderDelay = 3;
   const particles = [];
   const popups = [];
+  const contacts = [];
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const flashUntil = { a: 0, b: 0 };
   let shake = 0;
   let raf = 0;
@@ -53,11 +62,19 @@ export function createFightView(root, match) {
     const last = frames[frames.length - 1];
     if (last && last.fightId !== f.fightId) {
       // a different fight: start over
-      frames.length = 0; particles.length = 0; popups.length = 0; bannerKey = ''; effects.reset();
+      frames.length = 0; particles.length = 0; popups.length = 0; contacts.length = 0; bannerKey = ''; effects.reset();
     } else if (last && f.tick <= last.tick) return; // stale / duplicate
+    const arrived = performance.now();
+    if (last && last.fightId === f.fightId) {
+      const gap = f.tick - last.tick;
+      stepTicks += (gap - stepTicks) * 0.1;
+      const late = Math.abs((arrived - recvAt) / TICK_MS - gap);
+      jitterTicks += (Math.min(late, 10) - jitterTicks) * (late > jitterTicks ? 0.2 : 0.02);
+      renderDelay = Math.max(MIN_DELAY_TICKS, Math.min(MAX_DELAY_TICKS, stepTicks + jitterTicks));
+    }
     frames.push(f);
     if (frames.length > 20) frames.shift();
-    recvAt = performance.now();
+    recvAt = arrived;
     latestTick = f.tick;
     for (const fx of f.fx) spawnFx(fx);
     for (const c of f.callouts ?? []) effects.callout(c, f);
@@ -83,9 +100,12 @@ export function createFightView(root, match) {
         setTimeout(() => { const t = $(`#trail-${k}`); if (t) t.style.width = `${hp}%`; }, 450);
       }
       $(`#keys-${k}`).innerHTML = f[k].held.map((b) => `<span>${KEY_LABEL[b] ?? ''}</span>`).join('');
-      const ping = f[k].ping;
+      // Ping breakdown: round trip to the host, + the delay added to even out lag, and the road.
+      const { ping, delay, via } = f[k];
       const net = $(`#net-${k}`);
-      net.textContent = ping == null ? '' : `${ping} ms`;
+      const via_ = via === 'tunnel' ? '🌐 ' : via === 'direct' ? '📶 ' : '';
+      net.textContent = ping == null ? '' : `${via_}${ping} ms${delay ? ` +${delay}` : ''}`;
+      net.title = ping == null ? '' : `${tr("Round trip to the host")}: ${ping} ms${delay ? ` · ${tr("held back to even out lag")}: ${delay} ms` : ''}${via ? ` · ${via === 'tunnel' ? tr("through the internet tunnel") : tr("same Wi-Fi")}` : ''}`;
       net.className = `fnet ${ping == null ? '' : ping > 250 ? 'bad' : ping > 120 ? 'meh' : 'good'}`;
     }
     lastHp = { a: f.a.hp, b: f.b.hp };
@@ -100,16 +120,19 @@ export function createFightView(root, match) {
     let text = '';
     let cls = '';
     if (f.phase === 'intro') { text = String(f.countdown ?? ''); cls = 'count'; }
-    else if (f.phase === 'fight' && f.countdown === 0) { text = 'FIGHT!'; cls = 'go'; }
+    else if (f.phase === 'fight' && f.countdown === 0) { text = tr("FIGHT!"); cls = 'go'; }
     else if (f.phase === 'ko' || f.phase === 'timeup') {
-      const head = f.phase === 'ko' ? 'K.O.!' : 'TIME!';
-      const who = f.winner === 'draw' ? 'Draw!' : `${f.winner === 'a' ? match.a.name : match.b.name} wins!`;
+      const head = f.phase === 'ko' ? 'K.O.!' : tr("TIME!");
+      const who = f.winner === 'draw' ? tr("Draw!") : `${f.winner === 'a' ? match.a.name : match.b.name}${tr(" wins!")}`;
       text = `${head}<small>${esc(who)}</small>`;
       cls = 'ko';
     }
     const key = text + cls;
     if (key === bannerKey) return;
+    const firstFrame = !bannerKey;
     bannerKey = key;
+    if (cls === 'count' || (!firstFrame && cls === 'go')) audio?.cue(cls === 'count' ? 'count' : 'start');
+    if (cls === 'ko') audio?.cue('end');
     const el = $('#fBanner');
     el.hidden = !text;
     el.className = `fbanner ${cls}`;
@@ -120,21 +143,53 @@ export function createFightView(root, match) {
   }
 
   function spawnFx(fx) {
+    audio?.impact(fx);
     const y = FLOOR_Y - fx.alt;
-    if (effects.fx(fx, particles, popups)) return;
-    const color = fx.kind === 'block' ? '#9ad8ff' : fx.kind === 'trip' ? '#ffe060' : '#fff3a0';
-    const n = fx.kind === 'hit' ? 14 : 9;
-    for (let i = 0; i < n; i++) {
-      const a = (Math.PI * 2 * i) / n + Math.random() * 0.4;
-      const sp = 4 + Math.random() * (fx.damage > 6 ? 9 : 6);
-      particles.push({ x: fx.x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 16 + Math.random() * 10, color });
+    if (!['hit', 'block', 'trip'].includes(fx.kind)) {
+      effects.fx(fx, reducedMotion.matches ? [] : particles, popups);
+      return;
     }
+    const blocked = fx.kind === 'block';
+    const heavy = fx.kind === 'trip' || fx.damage >= 8;
+    const color = blocked ? '#9ad8ff' : heavy ? '#ff914e' : '#ffe577';
+    if (contacts.length === 24) contacts.shift();
+    contacts.push({ x: fx.x, y, color, heavy, blocked, at: performance.now() });
     if (fx.damage > 0) {
-      popups.push({ x: fx.x, y: y - 30, text: fx.kind === 'block' ? `-${fx.damage} blocked` : `-${fx.damage}`, life: 50, block: fx.kind === 'block' });
+      popups.push({ x: fx.x, y: y - 35, text: blocked ? `-${fx.damage} ${tr("blocked")}` : `-${fx.damage}`, life: 50, block: blocked });
     }
-    if (fx.kind !== 'block') {
-      flashUntil[fx.victim] = performance.now() + 90;
-      shake = Math.max(shake, fx.damage >= 8 ? 9 : 5);
+    if (reducedMotion.matches) return;
+    const n = blocked ? 6 : heavy ? 18 : 10;
+    for (let i = 0; i < n; i++) {
+      const a = (Math.PI * 2 * i) / n + Math.random() * 0.28;
+      const sp = 3 + Math.random() * (heavy ? 10 : 6);
+      particles.push({ x: fx.x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 14 + Math.random() * 10, color });
+    }
+    if (!blocked) {
+      flashUntil[fx.victim] = performance.now() + (heavy ? 105 : 65);
+      shake = Math.max(shake, heavy ? 12 : 5);
+    }
+  }
+
+  function drawContacts(now) {
+    for (let i = contacts.length - 1; i >= 0; i--) {
+      const { x, y, color, heavy, blocked, at } = contacts[i];
+      const fraction = (now - at) / (heavy ? 200 : 150);
+      if (fraction >= 1) { contacts.splice(i, 1); continue; }
+      const radius = reducedMotion.matches ? 19 : 12 + (heavy ? 35 : 22) * Math.sqrt(fraction);
+      ctx.save();
+      ctx.globalAlpha = (1 - fraction) * (reducedMotion.matches ? 0.65 : 0.9);
+      ctx.translate(Math.round(x), Math.round(y));
+      ctx.rotate(Math.PI / 4);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = heavy ? 6 : 4;
+      ctx.strokeRect(-radius, -radius, radius * 2, radius * 2);
+      if (!blocked && !reducedMotion.matches) {
+        ctx.fillStyle = '#fff4c2';
+        const core = radius * (1 - fraction) * 0.61;
+        ctx.fillRect(-core, -4, core * 2, 8);
+        ctx.fillRect(-4, -core, 8, core * 2);
+      }
+      ctx.restore();
     }
   }
 
@@ -169,13 +224,13 @@ export function createFightView(root, match) {
     raf = requestAnimationFrame(draw);
     ctx.clearRect(0, 0, 1600, 900);
     if (!frames.length) return;
-    const tick = latestTick + (performance.now() - recvAt) / TICK_MS - RENDER_DELAY_TICKS;
+    const tick = latestTick + (performance.now() - recvAt) / TICK_MS - renderDelay;
     const s = sample(Math.min(tick, latestTick));
     if (!s) return;
     ctx.save();
     effects.beginArena(s.f);
-    if (effects.shaking(s.f)) shake = Math.max(shake, 6);
-    if (shake > 0.3) {
+    if (!reducedMotion.matches && effects.shaking(s.f)) shake = Math.max(shake, 6);
+    if (!reducedMotion.matches && shake > 0.3) {
       ctx.translate(Math.round((Math.random() - 0.5) * shake), Math.round((Math.random() - 0.5) * shake));
       shake *= 0.85;
     }
@@ -199,6 +254,7 @@ export function createFightView(root, match) {
     }
     drawProjectiles(s.f.projectiles, now);
     effects.drawFront(s.f, now, { a: fa, b: fb });
+    drawContacts(now);
     drawParticles();
     ctx.restore();
     effects.endArena(s.f, { a: fa, b: fb });
@@ -244,7 +300,7 @@ export function createFightView(root, match) {
     ctx.font = '22px "Press Start 2P", monospace';
     for (let i = popups.length - 1; i >= 0; i--) {
       const p = popups[i];
-      p.y -= 1.2;
+      if (!reducedMotion.matches) p.y -= 1.2;
       if (--p.life <= 0) { popups.splice(i, 1); continue; }
       ctx.globalAlpha = Math.min(1, p.life / 15);
       ctx.fillStyle = '#1e1020';

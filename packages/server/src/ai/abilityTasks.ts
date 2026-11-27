@@ -1,3 +1,4 @@
+import { hasRussian, inRoomLanguage } from './roomLanguage.ts';
 /**
  * Stage 9: the AI tasks for abilities.
  *
@@ -32,6 +33,7 @@ import {
   drawCommandSchema,
   gridPixels,
   runDrawCommands,
+  type RoomLanguage,
 } from '@fp/shared';
 import { checkKit } from '../abilities/kit.ts';
 import { parseAbility } from '../abilities/parse.ts';
@@ -191,16 +193,17 @@ export interface MakeAbilitiesInput {
   /** The fighter's signature ("red curly hair and a guitar"), or "". */
   signature: string;
   spice: SpiceLevel;
+  language?: RoomLanguage;
   stories: { question: string; answer: string; invented: boolean; by: string }[];
   roles: AbilityRole[];
 }
 
 /** A plausible kit for the Fake provider: a few library-shaped abilities with a synergy and anti-synergy. */
-export function fakeKit(name: string): MakeAbilitiesAnswer {
+export function fakeKit(name: string, language?: RoomLanguage): MakeAbilitiesAnswer {
   const p = (o: Record<string, number | string>) => Object.entries(o).map(([k, v]) => ({ name: k, value: v }));
   const none = { if: { kind: 'none' as const, status: 'none' as const, value: 0 }, delay: 0, options: [] };
   const base = { trigger: { on: 'none' as const, value: 0, status: 'none' as const }, cost: { hp: 0, status: 'none' as const, duration: 0 } };
-  return {
+  const kit: MakeAbilitiesAnswer = {
     abilities: [
       { ...base, name: `${name.slice(0, 16)}'s Spill`, story: 'Spilled a drink on everyone', hintType: 'projectile', vague: 'Oops, all over you', activation: 'tap', target: 'projectile', cooldown: 7, color: '#3fa7ff',
         effects: [{ kind: 'projectile', params: p({ damage: 6, speed: 7, path: 'arc' }), ...none }, { kind: 'applyStatus', params: p({ status: 'Soaked', duration: 5 }), ...none }] },
@@ -216,6 +219,17 @@ export function fakeKit(name: string): MakeAbilitiesAnswer {
     synergy: 'The Spill soaks them so Shocking Take stuns',
     antiSynergy: 'Hot Mess sets them Burning, which the Spill puts out',
   };
+  if (language !== 'ru') return kit;
+  const lines = [
+    ['Компотный залп', 'Пролил компот на весь стол и потребовал повтора.', 'Только скатерть поменяли…'],
+    ['Мнение под напряжением', 'Выдал такой тейк, что чат завис.', 'А теперь пощекочет.'],
+    ['Шаурма с огоньком', 'Заказал поострее и поджёг кухню.', 'Острота: «мне как обычно».'],
+    ['Подход на камеру', 'Поставил телефон у стойки и забыл сделать подход.', 'Снимай, я сейчас.'],
+    ['Был в сети недавно', 'Прочитал весь чат и ответил на следующий день.', 'Прочитано в 03:17.'],
+  ];
+  return { ...kit, abilities: kit.abilities.map((a, i) => ({
+    ...a, name: lines[i]![0]!, story: lines[i]![1]!, vague: lines[i]![2]!,
+  })) };
 }
 
 export function makeAbilitiesTask(input: MakeAbilitiesInput): AITask<MakeAbilitiesAnswer> {
@@ -223,7 +237,7 @@ export function makeAbilitiesTask(input: MakeAbilitiesInput): AITask<MakeAbiliti
   const stories = input.stories.length
     ? input.stories.map((s, i) => `${i + 1}. Q: ${s.question}\n   A (${s.invented ? 'made up by the game' : `by ${s.by.slice(0, 24)}`}): ${s.answer}`).join('\n')
     : '(nobody answered: invent 5 funny stories that fit the fighter)';
-  return fromPrompt(
+  return inRoomLanguage(fromPrompt(
     'make-abilities',
     {
       name,
@@ -238,14 +252,17 @@ export function makeAbilitiesTask(input: MakeAbilitiesInput): AITask<MakeAbiliti
     },
     {
       schema: kitShape.superRefine((v, ctx) => {
+        if (input.language === 'ru' && v.abilities.some((a) => ![a.name, a.story, a.vague].every(hasRussian))) {
+          ctx.addIssue({ code: 'custom', path: ['abilities'], message: 'Write each name, story and hint in Russian.' });
+        }
         for (const p of kitProblems(v)) ctx.addIssue({ code: 'custom', path: ['abilities'], message: p });
       }),
-      fake: () => fakeKit(name),
+      fake: () => fakeKit(name, input.language),
       cache: false,
       maxAttempts: 3,
       timeoutMs: 240_000,
     },
-  );
+  ), input.language);
 }
 
 // ------------------------------------------------------------------------------ draw-icons

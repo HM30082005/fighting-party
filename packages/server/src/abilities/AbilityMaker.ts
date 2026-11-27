@@ -8,7 +8,7 @@
  * by itself: the room deals a library kit when makeKit throws, and plays with generic visuals
  * when the art calls fail.
  */
-import { ICON_SIZE, IMPACT_SIZE, THING_SIZE, runDrawCommands, type Ability, type SpiceLevel } from '@fp/shared';
+import { ICON_SIZE, IMPACT_SIZE, THING_SIZE, runDrawCommands, type Ability, type SpiceLevel, type RoomLanguage } from '@fp/shared';
 import type { AIService } from '../ai/AIService.ts';
 import { drawEffectsTask, drawIconsTask, makeAbilitiesTask, parseKit, type MakeAbilitiesInput } from '../ai/abilityTasks.ts';
 import { cardFor, type DraftEntry } from './library.ts';
@@ -19,6 +19,7 @@ export interface KitRequest {
   about: string;
   signature: string;
   spice: SpiceLevel;
+  language?: RoomLanguage;
   stories: MakeAbilitiesInput['stories'];
   random: () => number;
 }
@@ -38,11 +39,11 @@ export interface AbilityAI {
 }
 
 /** Balances parsed AI abilities into their rolled roles and makes the draft cards. */
-export function kitFromAbilities(abilities: Ability[], roles: string[]): DraftEntry[] {
+export function kitFromAbilities(abilities: Ability[], roles: string[], language?: RoomLanguage): DraftEntry[] {
   return abilities.map((a, i) => {
     const role = (roles[i] ?? 'normal') as DraftEntry['role'];
     const bal = balanceToRole(a, role);
-    return { card: cardFor(bal.ability, i), ability: bal.ability, role, score: bal.score };
+    return { card: cardFor(bal.ability, i, language), ability: bal.ability, role, score: bal.score };
   });
 }
 
@@ -52,10 +53,10 @@ export function createAbilityAI(ai: AIService, log: (m: string) => void = () => 
     async makeKit(req) {
       const t0 = Date.now();
       const roles = rollKitRoles(req.random);
-      const res = await ai.run(makeAbilitiesTask({ name: req.name, about: req.about, signature: req.signature, spice: req.spice, stories: req.stories, roles }));
+      const res = await ai.run(makeAbilitiesTask({ name: req.name, about: req.about, signature: req.signature, spice: req.spice, language: req.language, stories: req.stories, roles }));
       const { abilities } = parseKit(res.value);
       if (abilities.some((a) => !a)) throw new Error('the kit had an unusable ability');
-      const kit = kitFromAbilities(abilities as Ability[], roles);
+      const kit = kitFromAbilities(abilities as Ability[], roles, req.language);
       log(`Abilities for ${req.name} made by ${res.source} in ${secs(t0)} s (roles ${roles.join(', ')}): ${kit.map((k) => `${k.ability.name} ${Math.round(k.score)}`).join(', ')}`);
       return kit;
     },

@@ -1,3 +1,4 @@
+import { hasRussian, inRoomLanguage } from './roomLanguage.ts';
 /**
  * The AI tasks the game can run so far. Stage 5 has the health checks and the photo character
  * sheet; later stages add dress-fighter, write-questions, make-abilities and the art prompts the
@@ -28,6 +29,7 @@ import {
   drawCommandSchema,
   gridPixels,
   runDrawCommands,
+  type RoomLanguage,
 } from '@fp/shared';
 import { loadPrompt, renderPrompt } from './prompts.ts';
 import { QUESTION_BANK, bankQuestions, fillName, madeUpAnswer } from '../survey/questionBank.ts';
@@ -110,23 +112,29 @@ export const FAKE_SHEET: CharacterSheet = {
   vibe: 'Hugs first, asks questions never',
 };
 
+const RUSSIAN_SHEET: CharacterSheet = {
+  ...FAKE_SHEET, subject: 'человек в красной футболке', signatureFeature: 'руки в стороны',
+  vibe: 'Сначала обнимашки, потом вопросы.',
+};
+const CHARACTER_TEXT = 'The subject, reason, signatureFeature and vibe are player-facing. Write those in Russian. Keep mechanical clothing and appearance keywords in English for the sprite builder.';
+
 /** Stage 10: a lobby bot's invented character (no photo) → character sheet, dressed like a photo fighter. */
-export function inventCharacterTask(name: string, concept: string, opts: { cache?: boolean } = {}): AITask<CharacterSheet> {
-  return fromPrompt('invent-character', { name: name.slice(0, 24) || 'Bot', concept: concept.slice(0, 80) }, {
+export function inventCharacterTask(name: string, concept: string, opts: { cache?: boolean; language?: RoomLanguage } = {}): AITask<CharacterSheet> {
+  return inRoomLanguage(fromPrompt('invent-character', { name: name.slice(0, 24) || 'Bot', concept: concept.slice(0, 80) }, {
     schema: characterSheetSchema.refine((v) => v.usable, { message: 'usable must be true', path: ['usable'] }),
-    fake: () => ({ ...FAKE_SHEET, subject: concept.slice(0, 80), vibe: 'Beep boop, prepare to lose' }),
+    fake: () => opts.language === 'ru' ? { ...RUSSIAN_SHEET, vibe: 'Пик-пик. Сейчас будет катка.' } : { ...FAKE_SHEET, subject: concept.slice(0, 80), vibe: 'Beep boop, prepare to lose' },
     cache: opts.cache ?? false,
-  });
+  }), opts.language, CHARACTER_TEXT);
 }
 
 /** Photo → character sheet (stage 6 turns it into a sprite). */
-export function describePhotoTask(photo: AIImage, playerName: string, opts: { cache?: boolean } = {}): AITask<CharacterSheet> {
-  return fromPrompt('describe-photo', { playerName: playerName.slice(0, 24) || 'Player' }, {
+export function describePhotoTask(photo: AIImage, playerName: string, opts: { cache?: boolean; language?: RoomLanguage } = {}): AITask<CharacterSheet> {
+  return inRoomLanguage(fromPrompt('describe-photo', { playerName: playerName.slice(0, 24) || 'Player' }, {
     schema: characterSheetSchema,
     images: [photo],
-    fake: () => FAKE_SHEET,
+    fake: () => opts.language === 'ru' ? RUSSIAN_SHEET : FAKE_SHEET,
     cache: opts.cache,
-  });
+  }), opts.language, CHARACTER_TEXT);
 }
 
 // ------------------------------------------------------------------------------ helpers
@@ -202,13 +210,13 @@ export const FAKE_DRESS: DressAnswer = {
 };
 
 /** Character sheet → fighter parts + drawings. Falls back to the keyword mapping of the sheet. */
-export function dressFighterTask(sheet: CharacterSheet, opts: { cache?: boolean } = {}): AITask<DressAnswer> {
+export function dressFighterTask(sheet: CharacterSheet, opts: { cache?: boolean; language?: RoomLanguage } = {}): AITask<DressAnswer> {
   const { usable: _u, reason: _r, ...rest } = sheet;
-  return fromPrompt('dress-fighter', { palette: paletteTable(), sheet: JSON.stringify(rest, null, 2) }, {
+  return inRoomLanguage(fromPrompt('dress-fighter', { palette: paletteTable(), sheet: JSON.stringify(rest, null, 2) }, {
     schema: dressAnswerSchema,
-    fake: () => FAKE_DRESS,
+    fake: () => opts.language === 'ru' ? { ...FAKE_DRESS, signature: 'широко раскинутые руки для объятий' } : FAKE_DRESS,
     cache: opts.cache,
-  });
+  }), opts.language, 'Write the player-facing signature in Russian.');
 }
 
 // ------------------------------------------------------------------------------ write-questions (stage 7)
@@ -234,6 +242,7 @@ export interface WriteQuestionsInput {
   /** "a person in a red hoodie; Here for the snacks", or "" when unknown. */
   about: string;
   spice: SpiceLevel;
+  language?: RoomLanguage;
   categories: SurveyCategory[];
 }
 
@@ -267,7 +276,7 @@ export type WriteQuestionsAnswer = { questions: { category: SurveyCategory; text
 /** Fresh survey questions about one friend: one per given category, at the host's spice level. */
 export function writeQuestionsTask(input: WriteQuestionsInput): AITask<WriteQuestionsAnswer> {
   const name = input.name.slice(0, 24) || 'your friend';
-  return fromPrompt(
+  return inRoomLanguage(fromPrompt(
     'write-questions',
     {
       name,
@@ -277,15 +286,19 @@ export function writeQuestionsTask(input: WriteQuestionsInput): AITask<WriteQues
       guide: categoryGuide(),
     },
     {
-      schema: writeQuestionsSchema(input.categories) as z.ZodType<WriteQuestionsAnswer>,
+      schema: writeQuestionsSchema(input.categories).superRefine((v, ctx) => {
+        if (input.language === 'ru' && v.questions.some((q) => !hasRussian(q.text))) {
+          ctx.addIssue({ code: 'custom', path: ['questions'], message: 'Write every question in Russian.' });
+        }
+      }),
       // Offline/fake: the backup bank's questions.
-      fake: () => ({ questions: bankQuestions(name, input.categories, input.spice, Math.random) }),
+      fake: () => ({ questions: bankQuestions(name, input.categories, input.spice, Math.random, undefined, input.language) }),
       // Fresh questions every game: never answer from the cache.
       cache: false,
       maxAttempts: 2,
       timeoutMs: 90_000,
     },
-  );
+  ), input.language);
 }
 
 // ------------------------------------------------------------------------------ invent-answer (stage 7)
@@ -294,6 +307,7 @@ export interface InventAnswersInput {
   name: string;
   about: string;
   spice: SpiceLevel;
+  language?: RoomLanguage;
   questions: { index: number; category: SurveyCategory; text: string }[];
 }
 
@@ -314,7 +328,7 @@ export type InventAnswers = { answers: { index: number; answer: string }[] };
 /** "Make something up": invented answers for one friend's blank questions, in one call. */
 export function inventAnswersTask(input: InventAnswersInput): AITask<InventAnswers> {
   const name = input.name.slice(0, 24) || 'your friend';
-  return fromPrompt(
+  return inRoomLanguage(fromPrompt(
     'invent-answer',
     {
       name,
@@ -323,11 +337,15 @@ export function inventAnswersTask(input: InventAnswersInput): AITask<InventAnswe
       questions: input.questions.map((q) => `- index ${q.index} (${SURVEY_CATEGORY_LABELS[q.category]}): ${q.text}`).join('\n'),
     },
     {
-      schema: inventAnswersSchema(input.questions.map((q) => q.index)) as z.ZodType<InventAnswers>,
-      fake: () => ({ answers: input.questions.map((q) => ({ index: q.index, answer: madeUpAnswer(q.category, Math.random) })) }),
+      schema: inventAnswersSchema(input.questions.map((q) => q.index)).superRefine((v, ctx) => {
+        if (input.language === 'ru' && v.answers.some((a) => !hasRussian(a.answer))) {
+          ctx.addIssue({ code: 'custom', path: ['answers'], message: 'Write every answer in Russian.' });
+        }
+      }),
+      fake: () => ({ answers: input.questions.map((q) => ({ index: q.index, answer: madeUpAnswer(q.category, Math.random, undefined, input.language) })) }),
       cache: false,
       maxAttempts: 2,
       timeoutMs: 90_000,
     },
-  );
+  ), input.language);
 }

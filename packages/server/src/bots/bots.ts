@@ -2,7 +2,7 @@
  * Stage 10: lobby bots ("I need more friends..."). Names, how they draft, and where their
  * fighter comes from when the saved library is empty (an AI-invented character, no photo).
  */
-import { DRAFT_KEEP, type BotLevel, type FighterLook } from '@fp/shared';
+import { DRAFT_KEEP, type BotLevel, type FighterLook, type RoomLanguage } from '@fp/shared';
 import type { DraftEntry } from '../abilities/library.ts';
 import { kitLinks } from '../abilities/kit.ts';
 import type { AIService } from '../ai/AIService.ts';
@@ -62,25 +62,25 @@ export interface InventedFighter {
   about: string;
 }
 
-export type BotFighterFn = (name: string, seed: string, color: string, random: () => number) => Promise<InventedFighter>;
+export type BotFighterFn = (name: string, seed: string, color: string, random: () => number, language?: RoomLanguage) => Promise<InventedFighter>;
 
 /**
  * Invents a character (no photo) and dresses it like a photo fighter. Falls back to the sheet
  * mapping, then to a random fighter, so it always ends in a fighter.
  */
 export function createBotFighterMaker(ai: AIService, log: (m: string) => void = () => {}): BotFighterFn {
-  return async (name, seed, color, random) => {
+  return async (name, seed, color, random, language) => {
     const concept = CONCEPTS[Math.floor(random() * CONCEPTS.length)]!;
     let sheet;
     try {
-      sheet = (await ai.run(inventCharacterTask(name, concept))).value;
+      sheet = (await ai.run(inventCharacterTask(name, concept, { language }))).value;
     } catch (e) {
       log(`invent-character failed for ${name}: ${(e as Error).message}`);
       return { look: randomLook(seed, color), about: '' };
     }
     const about = [sheet.subject, sheet.vibe].filter(Boolean).join('; ');
     try {
-      return { look: compileDress((await ai.run(dressFighterTask(sheet))).value), about };
+      return { look: compileDress((await ai.run(dressFighterTask(sheet, { language }))).value), about };
     } catch (e) {
       log(`dress-fighter failed for bot ${name}, using the sheet: ${(e as Error).message}`);
       return { look: lookFromSheet(sheet), about };

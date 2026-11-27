@@ -20,7 +20,7 @@ body { font-family: var(--px-body); font-size: 30px; line-height: 1.15; }
   text-shadow: 3px 3px 0 #4a3a00; transform: rotate(-4deg); animation: splash 0.9s ease-in-out infinite;
 }
 @keyframes splash { 50% { transform: rotate(-4deg) scale(1.08); } }
-.menu { display: flex; flex-direction: column; align-items: center; gap: 26px; margin-top: 60px; }
+.menu { display: flex; flex-direction: column; align-items: center; gap: 16px; margin-top: 42px; }
 .menu a.px-btn { text-decoration: none; }
 .ai-chip { position: absolute; top: 24px; right: 24px; font-family: var(--px-body); font-size: 26px; background: var(--panel); padding: 4px 14px; min-height: 1em; }
 .ai-chip:empty { display: none; }
@@ -131,8 +131,8 @@ body { font-family: var(--px-body); font-size: 30px; line-height: 1.15; }
 .react b { font-size: 64px; font-weight: 400; }
 .react span { font-family: var(--px-title); font-size: 14px; color: #fff; background: var(--pc); padding: 6px 8px; box-shadow: 0 0 0 3px var(--night); }
 @keyframes float { 0% { transform: translateY(40px); opacity: 0; } 12% { opacity: 1; } 75% { opacity: 1; } 100% { transform: translateY(-420px); opacity: 0; } }
-#hostbar { position: absolute; right: 48px; bottom: 26px; display: flex; align-items: center; gap: 20px; opacity: 0; transition: opacity 0.3s; }
-#hostbar.show, #hostbar:hover { opacity: 1; }
+#hostbar { position: absolute; right: 48px; bottom: 26px; display: flex; align-items: center; gap: 12px; max-width: calc(100% - 96px); opacity: 0; transition: opacity 0.3s; }
+#hostbar.show, #hostbar:hover, #hostbar:focus-within { opacity: 1; }
 #hostbar .px-btn { font-size: 14px; padding: 12px 16px 15px; }
 #hostbar .hint { font-size: 22px; color: var(--ink); text-shadow: 2px 2px 0 var(--night); }
 #stage[data-phase="start"] #hostbar .hint, #stage[data-phase="start"] #hostbar { display: none; }
@@ -249,3 +249,21 @@ body { font-family: var(--px-body); font-size: 30px; line-height: 1.15; }
 .adv-switch i { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; background: var(--muted); transition: left 0.15s; }
 .adv-row.on .adv-switch { background: #2f6b2a; }
 .adv-row.on .adv-switch i { left: 36px; background: var(--gold); }
+
+.adv-language { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 8px 0 14px; }
+.adv-language select { font: inherit; color: var(--ink); background: var(--panel-solid); border: 2px solid var(--panel-edge); padding: 4px 8px; }
+.adv-language small { color: var(--muted); }
+.adv-evenout { flex-wrap: nowrap; justify-content: space-between; border-top: 2px solid var(--panel-edge); padding-top: 12px; }
+.adv-evenout > span { display: flex; flex-direction: column; gap: 4px; }
+.adv-evenout select { flex: none; }
+
+#audioPanel { position: absolute; z-index: 16; right: 48px; bottom: 92px; width: min(440px, 100%); padding: 18px; background: var(--panel-solid); }
+#stage[data-phase="start"] #audioPanel { bottom: 84px; }
+.stage-audio-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 30px; margin-bottom: 12px; }
+#audioPanel [data-audio] { display: flex; align-items: center; gap: 13px; width: 100%; text-align: left; margin-top: 7px; }
+#audioPanel [data-audio]::before { content: ' '; display: inline-block; width: 12px; height: 12px; flex: none; background: var(--muted); }
+#audioPanel [data-audio][aria-pressed="true"]::before { background: var(--good); }
+#audioPanel [data-audio] small { margin-left: auto; color: var(--muted); }
+
+#audioTitleBtn { position: absolute; right: 48px; bottom: 30px; }
+@media (prefers-reduced-motion: reduce) { .fbanner.pop { animation: none; } }

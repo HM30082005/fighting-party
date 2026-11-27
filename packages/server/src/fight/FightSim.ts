@@ -1149,7 +1149,8 @@ export class FightSim {
     };
   }
 
-  fighterFrame(f: Fighter, ping: number | null): FighterFrame {
+  fighterFrame(f: Fighter, net: Pick<FighterFrame, 'ping' | 'delay' | 'via'> | number | null): FighterFrame {
+    const n = typeof net === 'object' && net !== null ? net : { ping: net, delay: 0, via: null };
     return {
       x: Math.round(f.x * 10) / 10,
       alt: Math.round(f.alt * 10) / 10,
@@ -1158,7 +1159,9 @@ export class FightSim {
       poseTick: this.tick - f.poseStart,
       hp: f.hp,
       held: [...f.held],
-      ping,
+      ping: n.ping,
+      delay: n.delay,
+      via: n.via,
       ex: this.extras(f),
     };
   }

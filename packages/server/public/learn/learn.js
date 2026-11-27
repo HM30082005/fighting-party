@@ -1,3 +1,4 @@
+import { language, t as tr } from '/i18n.js';
 // Stage 12: the Learn pages. Every effect in the game and how effects interact.
 // Shared by the phones (/), the PC play page (/pc) and the big screen (/host, /watch).
 // The words come from the server (/api/learn, built in packages/shared/src/learn.ts), so they
@@ -5,20 +6,29 @@
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-let bookPromise = null;
-function loadBook() {
-  bookPromise ??= fetch('/api/learn', { cache: 'no-cache' })
-    .then((r) => r.json())
-    .then((r) => {
-      if (!r.ok) throw new Error('no book');
-      return r.book;
-    })
-    .catch((e) => {
-      bookPromise = null;
-      throw e;
-    });
-  return bookPromise;
+const books = new Map();
+function loadBook(locale) {
+  if (!books.has(locale)) {
+    books.set(locale, fetch(`/api/learn?lang=${locale}`, { cache: 'no-cache' })
+      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error('Missing Learn book');
+        return r.book;
+      })
+      .catch((e) => {
+        books.delete(locale);
+        throw e;
+      }));
+  }
+  return books.get(locale);
 }
+
+document.addEventListener('roomlanguagechange', () => {
+  if (isLearnOpen()) {
+    closeLearn();
+    openLearn();
+  }
+});
 
 let cssAdded = false;
 function addCss() {
@@ -132,13 +142,13 @@ export function openLearn({ parent = document.body, section, onClose } = {}) {
     paintBody();
   }
 
-  loadBook().then((b) => {
+  loadBook(language()).then((b) => {
     if (!el.isConnected) return;
     book = b;
     paint();
   }).catch(() => {
     if (!el.isConnected) return;
-    el.querySelector('.learn-box').innerHTML = '<div class="learn-loading">Could not load the Learn pages. Check your connection.<br><button class="learn-x" type="button">✕</button></div>';
+    el.querySelector('.learn-box').innerHTML = `<div class="learn-loading">${tr("Could not load the Learn pages. Check your connection.")}<br><button class="learn-x" type="button">✕</button></div>`;
     el.querySelector('.learn-x').onclick = close;
   });
 

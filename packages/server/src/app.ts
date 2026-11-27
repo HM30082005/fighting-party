@@ -26,6 +26,7 @@ import QRCode from 'qrcode';
 import { Server, type Socket } from 'socket.io';
 import { AIService } from './ai/AIService.ts';
 import { registerAIRoutes } from './ai/routes.ts';
+import { registerLauncherRoutes } from './launcherStatus.ts';
 import { createFighterMaker } from './fighters/FighterMaker.ts';
 import { createAbilityAI } from './abilities/AbilityMaker.ts';
 import { createSurveyAI } from './survey/SurveyWriter.ts';
@@ -119,11 +120,30 @@ export async function createGameServer(options: GameServerOptions = {}) {
     }
   };
 
+  const persistRooms = dbPath !== ':memory:';
+  const checkpointedFight = new WeakMap<Room, number>();
+  function saveCheckpoint(room: Room) {
+    if (!persistRooms) return;
+    const fightId = room.checkpointFightId;
+    if (fightId !== null && checkpointedFight.get(room) === fightId) return;
+    try {
+      storage.saveRoom(room.checkpoint());
+      if (fightId !== null) checkpointedFight.set(room, fightId);
+      else checkpointedFight.delete(room);
+    } catch (error) {
+      app.log.error(error, 'Failed to save room checkpoint');
+    }
+  }
+
   const manager = new RoomManager({
     timings,
     random: options.random ?? Math.random,
     roomIdleMs: options.roomIdleMs ?? 30 * 60_000,
-    onChange: markDirty,
+    onChange: (room) => {
+      saveCheckpoint(room);
+      markDirty(room);
+    },
+    onDelete: persistRooms ? (code) => storage.deleteRoom(code) : undefined,
     makeFighter: createFighterMaker(ai, (m) => console.log(`[party] ${m}`)),
     survey: createSurveyAI(ai, (m) => console.log(`[party] ${m}`)),
     dealKit: options.dealKit,
@@ -144,13 +164,22 @@ export async function createGameServer(options: GameServerOptions = {}) {
     },
     onGameEnd: (summary) => {
       try {
-        storage.recordGame(summary);
-        if (summary.abilities?.length) storage.recordAbilityStats(summary.abilities);
+        storage.recordCompletedGame(summary);
       } catch (e) {
         app.log.error(e, 'Failed to record game');
       }
     },
   });
+
+  if (persistRooms) {
+    for (const checkpoint of storage.loadRooms((code) => app.log.error({ code }, 'Invalid room checkpoint'))) {
+      try {
+        manager.restore(checkpoint);
+      } catch (error) {
+        app.log.error(error, 'Failed to restore room checkpoint');
+      }
+    }
+  }
 
   await app.register(fastifyStatic, { root: PUBLIC_DIR, index: false });
   // no-cache: phones always check for a newer controller, so a reload picks up changes.
@@ -170,10 +199,11 @@ export async function createGameServer(options: GameServerOptions = {}) {
     const room = manager.get(req.params.code);
     if (!room) return reply.code(404).send({ ok: false, error: 'No such room' });
     const taken = [...room.players.values()].map((p) => p.color.toLowerCase());
-    return { ok: true, code: room.code, phase: room.phase, players: room.players.size, colors: PLAYER_COLORS, taken };
+    return { ok: true, code: room.code, phase: room.phase, language: room.language, players: room.players.size, colors: PLAYER_COLORS, taken };
   });
   app.get('/host', (_req, reply) => reply.sendFile('host.html'));
   registerAIRoutes(app, ai);
+  registerLauncherRoutes(app, { manager, publicUrl: () => publicBaseUrl, joinUrl: joinUrlFor });
   registerPresetRoutes(app, storage, manager);
   // Spectator page for friends far away: the same big screen, live from the server (no stream delay).
   app.get('/watch', (_req, reply) => reply.sendFile('host.html'));
@@ -188,9 +218,10 @@ export async function createGameServer(options: GameServerOptions = {}) {
   /** All-time ability results (stage 10): how often each ability was used and won. */
   app.get('/api/stats/abilities', () => ({ ok: true, abilities: storage.abilityStats(100) }));
   /** Stage 12: the Learn pages (every effect and how effects interact), for phones, PCs and the big screen. */
-  const learnBook = buildLearnBook();
-  app.get('/api/learn', (_req, reply) => reply.header('cache-control', 'no-cache').send({ ok: true, book: learnBook }));
-  app.get('/api/health', () => ({ ok: true, rooms: manager.all().length }));
+  const learnBooks = { en: buildLearnBook(), ru: buildLearnBook('ru') };
+  app.get<{ Querystring: { lang?: string } }>('/api/learn', (req, reply) =>
+    reply.header('cache-control', 'no-cache').send({ ok: true, book: learnBooks[req.query.lang === 'ru' ? 'ru' : 'en'] }));
+  app.get('/api/health', () => ({ ok: true, game: 'party-fighter', rooms: manager.all().length }));
   app.get<{ Params: { code: string } }>('/api/rooms/:code/qr.svg', async (req, reply) => {
     const room = manager.get(req.params.code);
     if (!room) return reply.code(404).send('No such room');
@@ -311,8 +342,9 @@ export async function createGameServer(options: GameServerOptions = {}) {
         const { roomCode, hostToken } = parse(hostResumeSchema, input);
         const room = manager.get(roomCode);
         if (!room || room.hostToken !== hostToken) throw new GameError('That room no longer exists.');
+        const recovered = room.awaitingRecovery;
         attachHost(socket, room);
-        return { roomCode: room.code, hostToken: room.hostToken };
+        return { roomCode: room.code, hostToken: room.hostToken, recovered };
       }),
     );
 
@@ -543,7 +575,13 @@ export async function createGameServer(options: GameServerOptions = {}) {
     });
   });
 
-  const sweeper = setInterval(() => manager.sweep(), options.sweepEveryMs ?? 10_000);
+  const sweeper = setInterval(() => {
+    try {
+      manager.sweep();
+    } catch (error) {
+      app.log.error(error, 'Failed to clean up rooms');
+    }
+  }, options.sweepEveryMs ?? 10_000);
   // Measure the round trip to both fighters' phones while a match is on (see fight/lag.ts).
   const pinger = setInterval(() => {
     for (const room of manager.all()) {
@@ -554,7 +592,9 @@ export async function createGameServer(options: GameServerOptions = {}) {
         if (!sock) continue;
         const t0 = performance.now();
         sock.timeout(3000).emit('net:ping', (err: Error | null) => {
-          if (!err) room.notePing(playerId, performance.now() - t0);
+        // Through the Cloudflare tunnel the request carries cf-* headers; on the same Wi-Fi it doesn't.
+        const via = sock.handshake.headers['cf-ray'] || sock.handshake.headers['cf-connecting-ip'] ? 'tunnel' : 'direct';
+        if (!err) room.notePing(playerId, performance.now() - t0, via);
         });
       }
     }
@@ -587,7 +627,10 @@ export async function createGameServer(options: GameServerOptions = {}) {
     async close() {
       clearInterval(sweeper);
       clearInterval(pinger);
-      for (const room of manager.all()) manager.delete(room.code);
+      for (const room of manager.all()) {
+        saveCheckpoint(room);
+        room.close();
+      }
       await new Promise<void>((r) => io.close(() => r()));
       await app.close().catch(() => {});
       storage.close();

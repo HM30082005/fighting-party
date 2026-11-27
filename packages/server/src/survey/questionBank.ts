@@ -1,3 +1,4 @@
+import { RUSSIAN_ANSWERS, RUSSIAN_QUESTIONS } from './questionBank.ru.ts';
 /**
  * The hand-written backup for round 2: 60 questions (5 per category) and made-up answers.
  *
@@ -11,6 +12,7 @@ import {
   SPICE_LEVELS,
   SURVEY_CATEGORIES,
   SURVEY_QUESTIONS_PER_PLAYER,
+  type RoomLanguage,
   type SpiceLevel,
   type SurveyCategory,
 } from '@fp/shared';
@@ -148,10 +150,14 @@ export function bankQuestions(
   spice: SpiceLevel,
   random: () => number,
   used: Set<string> = new Set(),
+  language: RoomLanguage = 'en',
 ): SurveyQuestion[] {
   return categories.map((category) => {
-    const allowed = QUESTION_BANK[category].filter((x) => spiceAllows(spice, x.min));
-    const options = allowed.length ? allowed : QUESTION_BANK[category];
+    const bank = language === 'ru'
+      ? QUESTION_BANK[category].map((entry, i) => ({ ...entry, text: RUSSIAN_QUESTIONS[category][i]! }))
+      : QUESTION_BANK[category];
+    const allowed = bank.filter((x) => spiceAllows(spice, x.min));
+    const options = allowed.length ? allowed : bank;
     const fresh = options.filter((x) => !used.has(x.text));
     const pick = shuffled(fresh.length ? fresh : options, random)[0]!;
     used.add(pick.text);
@@ -236,8 +242,8 @@ export const MADE_UP_ANSWERS: Record<SurveyCategory, string[]> = {
 };
 
 /** A backup made-up answer. `used` (shared for the game) avoids giving the same line twice where possible. */
-export function madeUpAnswer(category: SurveyCategory, random: () => number, used: Set<string> = new Set()): string {
-  const list = MADE_UP_ANSWERS[category];
+export function madeUpAnswer(category: SurveyCategory, random: () => number, used: Set<string> = new Set(), language: RoomLanguage = 'en'): string {
+  const list = (language === 'ru' ? RUSSIAN_ANSWERS : MADE_UP_ANSWERS)[category];
   const fresh = list.filter((x) => !used.has(x));
   const pick = shuffled(fresh.length ? fresh : list, random)[0]!;
   used.add(pick);

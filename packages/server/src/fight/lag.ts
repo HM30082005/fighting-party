@@ -10,8 +10,8 @@
  * after he pressed, his view is 90 ms late: 180 ms loop). Ana's presses are held until 170 ms
  * after she pressed (her view is 10 ms late: 180 ms loop). Neither has an edge.
  *
- * The delay is capped (MAX_EQUALIZE_MS): past that fights feel sluggish, so a really bad
- * connection only slows down its own player.
+ * The delay is capped: past that fights feel sluggish, so a really bad connection only slows
+ * down its own player. The host picks the cap in Settings (0 = off); MAX_EQUALIZE_MS is the most.
  */
 export const MAX_EQUALIZE_MS = 200;
 /** How far a phone's own press timestamp may disagree with our estimate before we ignore it. */
@@ -65,10 +65,16 @@ export class LagTracker {
   }
 
   /** How long after the finger moves this player's presses land (ms). */
-  inputDelay(playerId: string, opponentId: string): number {
+  inputDelay(playerId: string, opponentId: string, capMs: number = MAX_EQUALIZE_MS): number {
+    return Math.round(this.oneWay(playerId) + this.extraDelay(playerId, opponentId, capMs));
+  }
+
+  /** The part of inputDelay we add on purpose (ms): 0 for the farther player or with evening-out off. */
+  extraDelay(playerId: string, opponentId: string, capMs: number = MAX_EQUALIZE_MS): number {
     const loop = Math.max(this.loop(playerId), this.loop(opponentId));
     const mine = Math.max(this.oneWay(playerId), loop - this.oneWay(playerId));
-    return Math.round(Math.min(MAX_EQUALIZE_MS, mine));
+    const cap = Math.max(0, Math.min(MAX_EQUALIZE_MS, capMs));
+    return Math.round(Math.max(0, Math.min(cap, mine) - this.oneWay(playerId)));
   }
 
   /**
@@ -83,8 +89,9 @@ export class LagTracker {
   }
 
   /** When (server clock) a press should land in the simulation. Never earlier than it arrived. */
-  applyAt(playerId: string, opponentId: string, arrivalMs: number, stampMs?: number): number {
+  applyAt(playerId: string, opponentId: string, arrivalMs: number, stampMs?: number, capMs: number = MAX_EQUALIZE_MS): number {
     const pressed = this.pressTime(playerId, arrivalMs, stampMs);
-    return Math.max(arrivalMs, pressed + this.inputDelay(playerId, opponentId));
+    const cap = Math.max(0, Math.min(MAX_EQUALIZE_MS, capMs));
+    return Math.max(arrivalMs, pressed + Math.min(cap, this.inputDelay(playerId, opponentId, cap)));
   }
 }

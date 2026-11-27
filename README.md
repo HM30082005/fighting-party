@@ -6,7 +6,7 @@ big screen (stream it on Discord); everyone else plays from their phone by openi
 Built so far: **stage 1 (server)**, **stage 2 (phone controller)**, **stage 3 (big screen)**,
 **stage 4 (fighting core)**, **stage 5 (AI layer)**, **stage 6 (fighters from photos)**, **stage 7 (roast survey)**,
 **stage 8 (ability engine)**, **stage 9 (AI abilities and blind draft)**, **stage 10 (tournament, saved fighters
-and bots)**, **stage 11 (room settings, PC gamepad and keyboard)** and **stage 12 (pause and Learn)**.
+and bots)**, **stage 11 (room settings, PC gamepad and keyboard)**, **stage 12 (pause and Learn)**, **stage 13 (Russian localisation)** and **stage 14 (game night polish)**.
 Round 1 turns each player's photo into their own pixel fighter, who walks, jumps, punches, kicks and blocks in real
 fights (simulated on the server, drawn live on the big screen). Round 2 has everyone answer AI-written questions
 about a friend. Round 3 turns those stories into 5 abilities per fighter, with pixel icons; everyone picks 3 blind,
@@ -31,7 +31,7 @@ Other ways to run:
 pnpm dev            # no tunnel, no browser, restarts on code changes
 pnpm start -- --no-tunnel   # same Wi-Fi only
 pnpm start -- --port 4000
-pnpm test           # 146 tests, incl. the PC play page with gamepad and keyboard, a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
+pnpm test           # tests, incl. the PC play page with gamepad and keyboard, a game night with bots and a saved fighter, a simulated 4-player game, a phone-driven fight, a lag fairness check and the AI layer
 pnpm ai:golden      # run the AI prompts' example sets on your first-choice AI (add --provider codex-cli, --show)
 pnpm typecheck
 ```
@@ -48,6 +48,38 @@ so two normal tabs of the same browser count as the same player).
 official `cloudflared` binary once (or uses one already installed, e.g. `brew install cloudflared`).
 You get a new `https://<random>.trycloudflare.com` address every run; the host page shows it.
 If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address instead.
+
+## Game night polish (stage 14)
+
+- **Mac launcher.** With Node.js and the project dependencies installed, double-click **Party Fighter.app** in
+  Finder. Choose **Same Wi-Fi** or **Online** for a public join link. If the game is already running, it opens
+  the existing host page. The launcher keeps this checkout's usual database and writes startup output to
+  `packages/server/data/launcher.log`.
+- **Sound.** The host screen plays original synthesized music for the lobby, fight and results. Countdown,
+  hit, block and finish cues use the same built-in audio. **Sound** on the title screen and host bar controls
+  music and effects separately. The host browser remembers both switches.
+- **Hit feedback.** Clean hits, heavy hits and blocks have distinct impact markers and phone edge pulses.
+  The impact camera movement and the phone pulse respect the device's reduced-motion setting.
+- **Recovery.** If the server stops, relaunch it and open the host page in the same browser. The room code,
+  player sessions, completed submissions, draft picks and tournament results are saved in the local database.
+  In-progress photo uploads may need to be resubmitted. An interrupted fight returns to its ready screen with
+  fresh HP. For automatic player reconnect, use the same join address. Online mode uses a temporary
+  Cloudflare hostname, which changes when the tunnel restarts, so use the same Wi-Fi address or a stable
+  public URL for cross-restart reconnect.
+- **Balance review.** The local database held 17 completed games, including 14 two-human games. Individual
+  abilities appeared in at most two recorded fights, so the balance values are unchanged.
+
+## Russian localisation (stage 13)
+
+In the host lobby, open **Settings → Room language → Русский**. The room language follows players,
+spectators and the PC play page, and applies to pause and Learn. English is the initial default.
+Choose the language in the lobby before any round content is generated. The host browser remembers it
+for the next room.
+
+In Russian rooms, the AI writes survey questions, invented answers, ability names and jokes directly in Russian.
+It uses references from the players' stories, including games, streamers, memes, rap and internet slang.
+Russian backup questions, answers and ability kits work with AI switched off. Previously saved fighters
+retain their original names and stories when loaded.
 
 ## Pause and Learn (stage 12)
 
@@ -66,7 +98,7 @@ If the tunnel can't start, the game keeps going and shows the same-Wi-Fi address
   (all 80+ building blocks of the stage 8 catalogue) and Limits (the control cap, biggest hit...). Searchable.
   Open it from **any** phone screen (the **Learn** button bottom right, and on the pause screen), from the PC play page
   (Learn at the top), and from the host bar. The words live in `packages/shared/src/learn.ts` (served at `/api/learn`)
-  and `packages/server/public/learn/pause.js`, ready for translating in stage 13.
+  and `packages/server/public/learn/pause.js`.
 - Preview the big screen's pause screen without phones: `/host?demo=pause`.
 
 ## PC players: room settings, gamepad and keyboard (stage 11)

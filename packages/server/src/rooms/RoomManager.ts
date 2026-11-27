@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH } from '@fp/shared';
 import type { FightFrame } from '@fp/shared';
-import { Room, type FightHit, type RoomOptions } from './Room.ts';
+import { Room, type FightHit, type RoomCheckpoint, type RoomOptions } from './Room.ts';
 
 export interface RoomManagerOptions extends Omit<RoomOptions, 'onChange' | 'onHit' | 'onFrame'> {
   onChange: (room: Room) => void;
@@ -9,6 +9,7 @@ export interface RoomManagerOptions extends Omit<RoomOptions, 'onChange' | 'onHi
   onFrame?: (room: Room, frame: FightFrame) => void;
   /** A room with nobody connected is deleted after this long. */
   roomIdleMs: number;
+  onDelete?: (code: string) => void;
 }
 
 export function randomRoomCode(): string {
@@ -28,6 +29,18 @@ export class RoomManager {
       if (tries > 1000) throw new Error('Could not find a free room code');
       code = randomRoomCode();
     }
+    const room = this.build(code);
+    this.rooms.set(code, room);
+    return room;
+  }
+
+  restore(checkpoint: RoomCheckpoint): void {
+    const room = this.build(checkpoint.code, checkpoint.hostToken);
+    room.restore(checkpoint);
+    this.rooms.set(room.code, room);
+  }
+
+  private build(code: string, hostToken?: string): Room {
     const room: Room = new Room(code, {
       timings: this.opts.timings,
       random: this.opts.random,
@@ -42,8 +55,7 @@ export class RoomManager {
       presets: this.opts.presets,
       botFighter: this.opts.botFighter,
       log: this.opts.log,
-    });
-    this.rooms.set(code, room);
+    }, hostToken);
     return room;
   }
 
@@ -52,6 +64,7 @@ export class RoomManager {
   }
 
   delete(code: string): void {
+    this.opts.onDelete?.(code);
     this.rooms.get(code)?.close();
     this.rooms.delete(code);
   }

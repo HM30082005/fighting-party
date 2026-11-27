@@ -1,9 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import {
   DEFAULT_CONTROLS,
+  DEFAULT_EVEN_OUT_MS,
+  EVEN_OUT_CHOICES,
+  type EvenOutMs,
   DEFAULT_SPICE,
   DRAFT_KEEP,
   DRAFT_OFFERED,
+  FIGHT_FRAME_HZ,
+  FIGHT_TICK_HZ,
   GAME_PHASES,
   MAX_PLAYERS,
   MIN_PLAYERS,
@@ -35,6 +40,7 @@ import {
   type PrivateState,
   type PublicPlayer,
   type RoomState,
+  type RoomLanguage,
   type Standing,
   type StubCard,
   type TournamentView,
@@ -54,7 +60,7 @@ import { FightSim, TICK_MS, type SimHit } from '../fight/FightSim.ts';
 import { LagTracker } from '../fight/lag.ts';
 import { photoFromDataUrl, type FighterMakerFn } from '../fighters/FighterMaker.ts';
 import { randomLook } from '../fighters/looks.ts';
-import { libraryKit, type DraftEntry } from '../abilities/library.ts';
+import { cardFor, libraryKit, type DraftEntry } from '../abilities/library.ts';
 import type { AbilityAI } from '../abilities/AbilityMaker.ts';
 import { bankQuestions, madeUpAnswer, pickCategories, type SurveyQuestion } from '../survey/questionBank.ts';
 import type { SurveyAI } from '../survey/SurveyWriter.ts';
@@ -202,6 +208,8 @@ export interface FightHit {
 
 /** How often the fight loop wakes up to catch the simulation up with the clock. */
 const LOOP_MS = 5;
+/** Send a fight frame every this many ticks (1 = 60 frames a second). */
+const FRAME_EVERY_TICKS = Math.max(1, Math.round(FIGHT_TICK_HZ / FIGHT_FRAME_HZ));
 /** Counts every fight started on this server (see FightFrame.fightId). */
 let fightCounter = 0;
 
@@ -214,7 +222,8 @@ const newPlayerId = () => 'p_' + randomBytes(5).toString('hex');
  * broadcasts the views when onChange fires.
  */
 export class Room {
-  readonly hostToken = newToken();
+  readonly hostToken: string;
+  private recovery: { remaining: number | null; replay: boolean } | null = null;
   hostSocketId: string | null = null;
   hostDisconnectedAt: number | null = Date.now();
   readonly players = new Map<string, Player>();
@@ -235,10 +244,15 @@ export class Room {
   private jobCounter = 0;
   /** Host's lobby setting: how spicy the survey gets. */
   spice: SpiceLevel = DEFAULT_SPICE;
+  language: RoomLanguage = 'en';
   /** Advanced room settings (stage 11): which PC controls the PC play page may use. */
   controls: RoomControls = { ...DEFAULT_CONTROLS };
   /** Settings (stage 12): "Too fast for you buddy? (Enable Pause)". Off until the host switches it on. */
   pauseEnabled = false;
+  /** Settings (ping): the most a fighter's presses are held back to even out lag (ms, 0 = off). */
+  evenOutMs: EvenOutMs = DEFAULT_EVEN_OUT_MS;
+  /** How each player's presses reach us (tunnel or same Wi-Fi), from the socket that sent them. */
+  private via = new Map<string, 'tunnel' | 'direct'>();
   /**
    * Stage 12: the live fight is paused. by = the player who paused (null = the host), at = when.
    * resumeAt is set during the 3-2-1 after an unpause. The fight's clock (fightT0) and the round's
@@ -304,7 +318,109 @@ export class Room {
   constructor(
     readonly code: string,
     private readonly opts: RoomOptions,
-  ) {}
+    hostToken = newToken(),
+  ) { this.hostToken = hostToken; }
+
+  /**
+   * Durable game state. An interrupted fight is replayed from this match's ready screen.
+   * Network connections, running AI jobs and the live simulation are held in memory.
+   */
+  checkpoint() {
+    return {
+      version: 1 as const, code: this.code, hostToken: this.hostToken, phase: this.phase,
+      gameNo: this.gameNo, gameStartedAt: this.gameStartedAt,
+      replaying: this.recovery?.replay ?? false,
+      remaining: this.recovery ? this.recovery.remaining : this.deadline === null ? null : Math.max(0, this.deadline - Date.now()),
+      spice: this.spice, language: this.language, controls: this.controls, pauseEnabled: this.pauseEnabled, evenOutMs: this.evenOutMs,
+      players: [...this.players.values()].map(({ socketId: _socket, connected: _connected, disconnectedAt: _away, ...player }) => player),
+      createDone: [...this.createDone], createViews: [...this.createViews],
+      surveyTargets: [...this.surveyTargets], targetQuestions: [...this.targetQuestions],
+      usedBank: [...this.usedBank], surveyWriting: this.surveyWriting, surveyAnswers: [...this.surveyAnswers],
+      draftCards: [...this.draftCards], draftAbilities: [...this.draftAbilities], draftPicks: [...this.draftPicks],
+      kits: [...this.kits], draftWriting: this.draftWriting, art: [...this.art], artVersion: this.artVersion,
+      matches: this.matches.map((match) => ({ ...match, ready: [...match.ready] })), currentMatch: this.currentMatch,
+      abilityUsed: [...this.abilityUsed], abilityTally: [...this.abilityTally],
+    };
+  }
+
+  /** The ID changes once per live match; its first checkpoint captures pre-fight ability use and totals. */
+  get checkpointFightId(): number | null {
+    return this.fight ? this.fightId : null;
+  }
+
+  restore(checkpoint: RoomCheckpoint): void {
+    const now = Date.now();
+    this.phase = checkpoint.phase;
+    this.gameNo = checkpoint.gameNo;
+    this.gameStartedAt = checkpoint.gameStartedAt;
+    this.spice = checkpoint.spice;
+    this.language = checkpoint.language;
+    this.controls = checkpoint.controls;
+    this.pauseEnabled = checkpoint.pauseEnabled;
+    // Rooms saved before the ping setting existed get the default.
+    this.evenOutMs = (EVEN_OUT_CHOICES as readonly number[]).includes(checkpoint.evenOutMs as number) ? checkpoint.evenOutMs : DEFAULT_EVEN_OUT_MS;
+    for (const player of checkpoint.players) {
+      this.players.set(player.id, { ...player, socketId: null, connected: false, disconnectedAt: player.bot ? null : now });
+    }
+    this.createDone = new Set(checkpoint.createDone);
+    this.createViews = new Map(checkpoint.createViews.map(([id, view]) => [
+      id, view.status === 'working' ? { ...view, status: 'idle', message: '' } : view,
+    ]));
+    this.surveyTargets = new Map(checkpoint.surveyTargets);
+    this.targetQuestions = new Map(checkpoint.targetQuestions);
+    this.usedBank = new Set(checkpoint.usedBank);
+    this.surveyWriting = checkpoint.surveyWriting;
+    this.surveyAnswers = new Map(checkpoint.surveyAnswers.map(([id, answers]) => [
+      id, answers.map((answer) => answer && { ...answer, pending: false }),
+    ]));
+    this.draftCards = new Map(checkpoint.draftCards);
+    this.draftAbilities = new Map(checkpoint.draftAbilities);
+    this.draftPicks = new Map(checkpoint.draftPicks);
+    this.kits = new Map(checkpoint.kits);
+    this.draftWriting = checkpoint.draftWriting;
+    this.art = new Map(checkpoint.art);
+    this.artVersion = checkpoint.artVersion + 1;
+    this.matches = checkpoint.matches.map((match) => ({ ...match, ready: new Set(match.ready) }));
+    this.currentMatch = checkpoint.currentMatch;
+    this.abilityUsed = new Map(checkpoint.abilityUsed);
+    this.abilityTally = new Map(checkpoint.abilityTally);
+
+    const match = this.current();
+    const replay = match?.status === 'fighting' || checkpoint.replaying === true;
+    if (match?.status === 'fighting') {
+      match.status = 'waiting';
+      match.ready.clear();
+    }
+    this.recovery = { remaining: checkpoint.remaining, replay };
+  }
+
+  private resumeCheckpoint(): void {
+    const checkpoint = this.recovery;
+    if (!checkpoint) return;
+    this.recovery = null;
+    if (checkpoint.replay) {
+      this.readyBots();
+      return;
+    }
+    if (checkpoint.remaining !== null) this.setDeadline(checkpoint.remaining);
+    if (this.phase === 'create') {
+      for (const player of this.players.values()) {
+        if (!this.createDone.has(player.id) && player.bot) this.setupBot(player);
+        if (this.createDone.has(player.id) && !this.targetQuestions.has(player.id)) this.prepareQuestions(player.id);
+      }
+      this.maybeFinishCreate();
+    } else if (this.phase === 'survey' && this.surveyWriting) {
+      this.fillMissingQuestions();
+      this.assignQuestions();
+    } else if (this.phase === 'draft' && this.draftWriting) {
+      this.dealMissingKits();
+      this.checkDraftDone();
+    }
+  }
+
+  get awaitingRecovery(): boolean {
+    return this.recovery !== null;
+  }
 
   // -------------------------------------------------------------------------
   // Players
@@ -440,6 +556,7 @@ export class Room {
   setHostSocket(socketId: string | null): void {
     this.hostSocketId = socketId;
     this.hostDisconnectedAt = socketId ? null : Date.now();
+    if (socketId) this.resumeCheckpoint();
     this.touch();
   }
 
@@ -451,7 +568,7 @@ export class Room {
 
   /** Drop lobby players who have been gone too long. Returns true if anything changed. */
   pruneDisconnected(now = Date.now()): boolean {
-    if (this.phase !== 'lobby') return false;
+    if (this.phase !== 'lobby' || this.recovery) return false;
     let changed = false;
     for (const p of [...this.players.values()]) {
       if (!p.connected && p.disconnectedAt && now - p.disconnectedAt > this.opts.timings.lobbyDisconnectGraceMs) {
@@ -473,6 +590,7 @@ export class Room {
 
   start(): void {
     this.assertOpen();
+    this.assertRecovered();
     if (this.phase !== 'lobby') throw new GameError('The game is already running.');
     if (this.players.size < MIN_PLAYERS) throw new GameError(`Need at least ${MIN_PLAYERS} players to start.`);
     this.gameStartedAt = Date.now();
@@ -511,9 +629,11 @@ export class Room {
     this.assertOpen();
     const parsed = hostSettingsSchema.safeParse(raw);
     if (!parsed.success) throw new GameError('Unknown setting.');
-    const { spice, gamepad, keyboard, pause } = parsed.data;
+    const { spice, gamepad, keyboard, pause, language, evenOut } = parsed.data;
     if (spice !== undefined && spice !== this.spice && this.phase !== 'lobby') throw new GameError('The roast level can only be changed in the lobby.');
+    if (language !== undefined && language !== this.language && this.phase !== 'lobby') throw new GameError('The room language can only be changed in the lobby.');
     if (spice !== undefined) this.spice = spice;
+    if (language !== undefined) this.language = language;
     // Advanced room settings work any time: a control switched off mid-fight lets go of what it held.
     if (gamepad !== undefined || keyboard !== undefined) {
       const before = this.controls;
@@ -521,6 +641,8 @@ export class Room {
       const turnedOff = (before.gamepad && !this.controls.gamepad) || (before.keyboard && !this.controls.keyboard);
       if (turnedOff && this.fight) for (const id of this.pads.keys()) this.fight.side(id) && this.fight.releaseAll(id);
     }
+    // Ping setting: works any time, from the next press on.
+    if (evenOut !== undefined) this.evenOutMs = evenOut;
     if (pause !== undefined) {
       this.pauseEnabled = pause;
       // Switched off while a fight is paused: it goes on (after the 3-2-1).
@@ -653,6 +775,7 @@ export class Room {
 
   submit(playerId: string, raw: PlayerSubmitInput): void {
     this.assertOpen();
+    this.assertRecovered();
     const player = this.players.get(playerId);
     if (!player) throw new GameError('You are not in this room.');
     const parsed = playerSubmitSchema.safeParse(raw);
@@ -755,7 +878,7 @@ export class Room {
       this.setCreateView(id, { ...this.createViews.get(id)!, message });
       this.touch();
     };
-    maker({ photo, playerName: player.name, seed: id + ':' + job, color: player.color }, progress)
+    maker({ photo, playerName: player.name, seed: id + ':' + job, color: player.color, language: this.language }, progress)
       .catch((e: Error): Awaited<ReturnType<FighterMakerFn>> => {
         this.opts.log?.(`Fighter for ${player.name} failed: ${e.message}`);
         return { ok: true, look: randomLook(id + ':' + job, player.color), subject: '', vibe: 'Something went wrong, so you got a mystery fighter.', source: 'random' };
@@ -873,7 +996,7 @@ export class Room {
     const job = ++this.jobCounter;
     const game = this.gameNo;
     this.createJobs.set(id, job);
-    maker(bot.name, `${id}:${job}`, bot.color, this.opts.random)
+    maker(bot.name, `${id}:${job}`, bot.color, this.opts.random, this.language)
       .catch((e: Error) => {
         this.opts.log?.(`Fighter for bot ${bot.name} failed: ${e.message}`);
         return { look: fallback(), about: '' };
@@ -934,7 +1057,7 @@ export class Room {
     const game = this.gameNo;
     this.questionJobs.set(targetId, job);
     const current = () => !this.closed && this.gameNo === game && this.questionJobs.get(targetId) === job;
-    ai.writeQuestions({ name: player.name, about: player.about, spice: this.spice, categories })
+    ai.writeQuestions({ name: player.name, about: player.about, spice: this.spice, language: this.language, categories })
       .then((questions) => {
         if (!current()) return;
         this.questionJobs.delete(targetId);
@@ -964,7 +1087,7 @@ export class Room {
   private useBank(targetId: string, categories = pickCategories(this.spice, this.opts.random)): void {
     const name = this.players.get(targetId)?.name ?? 'your friend';
     this.questionJobs.delete(targetId);
-    this.targetQuestions.set(targetId, { questions: bankQuestions(name, categories, this.spice, this.opts.random, this.usedBank), source: 'bank' });
+    this.targetQuestions.set(targetId, { questions: bankQuestions(name, categories, this.spice, this.opts.random, this.usedBank, this.language), source: 'bank' });
   }
 
   /** Gives each author their questions once the set about their friend is in. */
@@ -997,7 +1120,7 @@ export class Room {
   /** A "Make something up" (or blank, or timed-out) answer: the backup now, the AI's version later. */
   private madeUp(authorId: string, index: number): SurveyAnswer {
     const q = this.questionsFor(authorId)[index];
-    return { text: madeUpAnswer(q?.category ?? 'habit', this.opts.random, this.usedBank), invented: true, pending: !!this.opts.survey };
+    return { text: madeUpAnswer(q?.category ?? 'habit', this.opts.random, this.usedBank, this.language), invented: true, pending: !!this.opts.survey };
   }
 
   /** Asks the AI to invent every pending answer of one author, in one call. */
@@ -1013,7 +1136,7 @@ export class Room {
     for (const { index } of todo) answers[index]!.asked = true;
     const game = this.gameNo;
     const job = ai
-      .inventAnswers({ name: target.name, about: target.about, spice: this.spice, questions: todo })
+      .inventAnswers({ name: target.name, about: target.about, spice: this.spice, language: this.language, questions: todo })
       .then((made) => {
         if (this.gameNo !== game) return;
         for (const { index } of todo) {
@@ -1071,7 +1194,7 @@ export class Room {
     const me = this.fight.side(playerId);
     if (!me) return;
     const foe = this.fight.foe(me);
-    const at = this.lag.applyAt(playerId, foe.id, now, stamp);
+    const at = this.lag.applyAt(playerId, foe.id, now, stamp, this.evenOutMs);
     this.fight.queueInput(playerId, button, down, (at - this.fightT0) / TICK_MS);
     // Run the loop now in case this press is due already (keeps the delay as small as possible).
     this.runFight();
@@ -1083,12 +1206,22 @@ export class Room {
   }
 
   /** The transport measured a round trip to this player's phone. */
-  notePing(playerId: string, rttMs: number): void {
+  notePing(playerId: string, rttMs: number, via?: 'tunnel' | 'direct'): void {
+    if (via) this.via.set(playerId, via);
     const before = this.lag.ping(playerId);
     this.lag.addSample(playerId, rttMs);
     const after = this.lag.ping(playerId);
     // Phones show their ping during a fight; only resend when it moved noticeably.
     if (this.fight && (before === null || Math.abs((after ?? 0) - before) >= 5)) this.touch();
+  }
+
+  /** Ping breakdown for one fighter on the big screen: round trip, added delay, and the road. */
+  private netOf(playerId: string, foeId: string) {
+    return {
+      ping: this.lag.ping(playerId),
+      delay: this.lag.extraDelay(playerId, foeId, this.evenOutMs),
+      via: this.via.get(playerId) ?? null,
+    };
   }
 
   /** Players whose phones should be pinged now: the two fighters of the current match. */
@@ -1171,14 +1304,14 @@ export class Room {
       by: this.players.get(s.authorId)?.name ?? 'a friend',
     }));
     const stale = () => this.gameNo !== game || this.closed || this.kitJobs.get(targetId) !== job;
-    ai.makeKit({ name: p.name, about: p.about, signature: p.look?.signature ?? '', spice: this.spice, stories, random: this.opts.random })
+    ai.makeKit({ name: p.name, about: p.about, signature: p.look?.signature ?? '', spice: this.spice, language: this.language, stories, random: this.opts.random })
       .then((entries) => {
         if (!stale()) this.kits.set(targetId, { entries, source: 'ai' });
       })
       .catch((e: Error) => {
         if (stale()) return;
         this.opts.log?.(`Abilities for ${p.name}: using the hand-made library (${e.message.slice(0, 300)})`);
-        this.kits.set(targetId, { entries: libraryKit(this.opts.random, DRAFT_OFFERED), source: 'library' });
+        this.kits.set(targetId, { entries: libraryKit(this.opts.random, DRAFT_OFFERED, this.language), source: 'library' });
       })
       .finally(() => {
         if (stale()) return;
@@ -1214,7 +1347,7 @@ export class Room {
     this.draftAbilities.set(id, abilities);
     this.draftCards.set(
       id,
-      kit.entries.map((k, i) => ({ ...k.card, icon: this.art.get(this.artKey(id, i))?.icon ?? null, story: k.ability.story ?? null })),
+      kit.entries.map((k, i) => ({ ...k.card, description: kit.source === 'preset' && this.language === 'ru' ? cardFor(k.ability, i, this.language).description : k.card.description, icon: this.art.get(this.artKey(id, i))?.icon ?? null, story: k.ability.story ?? null })),
     );
     // Bots pick as soon as they see their cards.
     const bot = this.players.get(id)?.bot;
@@ -1235,7 +1368,7 @@ export class Room {
       if (this.draftCards.has(id)) continue;
       if (!this.kits.has(id)) {
         this.kitJobs.delete(id);
-        this.kits.set(id, { entries: libraryKit(this.opts.random, DRAFT_OFFERED), source: 'library' });
+        this.kits.set(id, { entries: libraryKit(this.opts.random, DRAFT_OFFERED, this.language), source: 'library' });
         this.drawIcons(id);
       }
       this.dealCards(id);
@@ -1369,7 +1502,7 @@ export class Room {
           for (const id of ids) {
             // Saved fighters bring their own abilities.
             if (!this.kits.has(id)) {
-              const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED);
+              const kit = this.opts.dealKit?.(id, r) ?? libraryKit(r, DRAFT_OFFERED, this.language);
               this.kits.set(id, { entries: kit, source: 'library' });
             }
             this.dealCards(id);
@@ -1540,7 +1673,8 @@ export class Room {
       this.deadline = null;
       changed = true;
     }
-    if (f.tick - this.lastFrameTick >= 2 || f.over) {
+    // Every tick (60 a second): the big screen draws closer to now with less buffering.
+    if (f.tick - this.lastFrameTick >= FRAME_EVERY_TICKS || f.over) {
       this.lastFrameTick = f.tick;
       this.opts.onFrame?.(this.fightFrame());
     }
@@ -1578,15 +1712,15 @@ export class Room {
       phase: f.phase === 'over' ? (f.winner && f.a.hp > 0 && f.b.hp > 0 ? 'timeup' : 'ko') : f.phase,
       timeLeftMs: Math.round(f.timeLeftTicks * TICK_MS),
       countdown: f.phase === 'intro' ? Math.ceil((introLeft * TICK_MS) / 1000) : f.tick - f.fightStartTick < 45 ? 0 : null,
-      a: f.fighterFrame(f.a, this.lag.ping(f.a.id)),
-      b: f.fighterFrame(f.b, this.lag.ping(f.b.id)),
+      a: f.fighterFrame(f.a, this.netOf(f.a.id, f.b.id)),
+      b: f.fighterFrame(f.b, this.netOf(f.b.id, f.a.id)),
       projectiles: f.projectileFrames(),
       entities: f.engine.entityFrames(),
       arena: f.engine.arenaFrame(),
       callouts: f.engine.takeCallouts(),
       fx: f.takeFx(),
       winner: f.winner,
-      inputDelayMs: Math.max(this.lag.inputDelay(f.a.id, f.b.id), this.lag.inputDelay(f.b.id, f.a.id)),
+      inputDelayMs: Math.max(this.lag.inputDelay(f.a.id, f.b.id, this.evenOutMs), this.lag.inputDelay(f.b.id, f.a.id, this.evenOutMs)),
       serverNow: Date.now(),
     };
   }
@@ -1759,6 +1893,10 @@ export class Room {
     if (!this.closed) this.opts.onChange(this);
   }
 
+  private assertRecovered(): void {
+    if (this.recovery) throw new GameError('Waiting for the host to resume the recovered room.');
+  }
+
   private assertOpen(): void {
     if (this.closed) throw new GameError('This room has been closed.');
   }
@@ -1831,8 +1969,10 @@ export class Room {
       joinUrl,
       tournament,
       spice: this.spice,
+      language: this.language,
       controls: { ...this.controls },
       pauseEnabled: this.pauseEnabled,
+      evenOutMs: this.evenOutMs,
       pause: this.pauseView(),
       surveyStatus: this.phase === 'survey' ? (this.surveyWriting ? 'writing' : 'answering') : null,
       draftStatus: this.phase === 'draft' ? (this.draftWriting ? 'writing' : 'picking') : null,
@@ -1960,7 +2100,7 @@ export class Room {
       readyAt: me.abilityReadyTick.map((t) => (t >= Number.MAX_SAFE_INTEGER ? 0 : ms(t))),
       startsAt: Math.round(this.fightT0 + f.fightStartTick * TICK_MS),
       pingMs: this.lag.ping(playerId),
-      inputDelayMs: this.lag.inputDelay(me.id, foe.id),
+      inputDelayMs: this.lag.inputDelay(me.id, foe.id, this.evenOutMs),
       statuses: [...me.statuses.keys()],
       foeStatuses: [...foe.statuses.keys()],
       phoneFx: f.engine.phoneFx(me, (tick) => Math.round(this.fightT0 + tick * TICK_MS)),
@@ -1985,3 +2125,5 @@ export class Room {
     return { surveyAnswers: this.surveyStories() };
   }
 }
+
+export type RoomCheckpoint = ReturnType<Room['checkpoint']>;

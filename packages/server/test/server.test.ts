@@ -378,3 +378,63 @@ describe('tunnel output', () => {
     expect(parseTunnelUrl('failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel"')).toBeNull();
   });
 });
+
+it('plays a Russian room from lobby to results and keeps other rooms in English', { timeout: 12_000 }, async () => {
+  const host = await client();
+  const hs = watch(host);
+  const room = await call(host, 'host:create');
+  const englishHost = await client();
+  const englishRoom = await call(englishHost, 'host:create');
+  await until(() => hs.pub?.language === 'en');
+  expect(await call(host, 'host:settings', { language: 'uk' })).toMatchObject({ ok: false });
+  expect(await call(host, 'host:settings', { language: 'ru' })).toMatchObject({ ok: true });
+  await until(() => hs.pub?.language === 'ru');
+  const info = async (code: string) => (await fetch(`${server.localUrl}/api/rooms/${code}`)).json();
+  expect(await info(room.roomCode)).toMatchObject({ language: 'ru' });
+  expect(await info(englishRoom.roomCode)).toMatchObject({ language: 'en' });
+
+  const watcher = await client();
+  const ws = watch(watcher);
+  expect(await call(watcher, 'viewer:watch', { roomCode: room.roomCode })).toMatchObject({ ok: true });
+  await until(() => ws.pub?.language === 'ru');
+  const players = [];
+  for (const name of ['Маша', 'Кирилл']) {
+    const c = await client();
+    const s = watch(c);
+    expect(await call(c, 'player:join', { roomCode: room.roomCode, name })).toMatchObject({ ok: true });
+    players.push({ c, s });
+  }
+  expect(await call(host, 'host:start')).toMatchObject({ ok: true });
+  expect(await call(host, 'host:settings', { language: 'en' })).toMatchObject({ ok: false });
+  for (const { c } of players) {
+    expect(await call(c, 'player:submit', { phase: 'create', data: { kind: 'random' } })).toMatchObject({ ok: true });
+  }
+  const russian = /[а-яё]/i;
+  for (const { c, s } of players) {
+    const survey = await until(() => s.priv?.survey);
+    expect(survey.questions.every((question) => russian.test(question))).toBe(true);
+    expect(await call(c, 'player:submit', { phase: 'survey', data: { questionIndex: 0, answer: '', madeUp: true } })).toMatchObject({ ok: true });
+    const invented = await until(() => s.priv?.survey?.answers[0]);
+    expect(invented).toMatch(russian);
+    for (let i = 1; i < survey.questions.length; i++) {
+      expect(await call(c, 'player:submit', { phase: 'survey', data: { questionIndex: i, answer: 'В Dota обещал одну катку, а потом до утра читал рэп в голосовом чате.' } })).toMatchObject({ ok: true });
+    }
+  }
+  for (const { c, s } of players) {
+    const draft = await until(() => s.priv?.draft?.status === 'ready' && s.priv.draft);
+    expect(draft.cards).toHaveLength(5);
+    for (const card of draft.cards) {
+      expect(card.name).toMatch(russian);
+      expect(card.hint).toMatch(russian);
+      expect(card.description).toBe('');
+    }
+    expect(await call(c, 'player:submit', { phase: 'draft', data: { picks: [0, 1, 2] } })).toMatchObject({ ok: true });
+  }
+  await until(() => hs.pub?.phase === 'results');
+  expect(ws.pub?.language).toBe('ru');
+  expect(await call(host, 'host:restart')).toMatchObject({ ok: true });
+  await until(() => hs.pub?.phase === 'lobby');
+  expect(hs.pub?.language).toBe('ru');
+  await call(host, 'host:close');
+  await call(englishHost, 'host:close');
+});
